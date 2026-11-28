@@ -31,6 +31,7 @@ import {
 import type { Catalog, RecentRepository } from "./domain/recents";
 import { shownText } from "./domain/lineSelection";
 import { HISTORY_PAGE, historyToReread } from "./domain/historyPaging";
+import type { HistoryPaging } from "./domain/historyPaging";
 import { problemFrom } from "./domain/repository";
 import {
   cacheSnapshot,
@@ -330,6 +331,46 @@ export function useWorkspace() {
     const path = current.snapshot.root;
     setWorkspace({ kind: "loading", path, previous: current });
     await readSnapshot(path, false, current);
+  };
+
+  const [paging, setPaging] = useState<{
+    from: RepositorySnapshot;
+    state: HistoryPaging;
+  } | null>(null);
+  const olderRead = useRef<RepositorySnapshot | null>(null);
+  const historyPaging: HistoryPaging =
+    paging !== null && paging.from === current?.snapshot
+      ? paging.state
+      : { kind: "idle" };
+
+  const loadOlderHistory = async () => {
+    if (workspace.kind !== "ready" || !workspace.snapshot.historyTruncated)
+      return;
+    const from = workspace.snapshot;
+    if (olderRead.current === from) return;
+    olderRead.current = from;
+    const id = requestId.current;
+    const settle = (state: HistoryPaging | null) => {
+      if (olderRead.current === from) olderRead.current = null;
+      setPaging((shown) =>
+        shown?.from !== from ? shown : state && { from, state },
+      );
+    };
+    setPaging({ from, state: { kind: "loading" } });
+    try {
+      const snapshot = await repositories.snapshot(
+        from.root,
+        from.commits.length + HISTORY_PAGE,
+      );
+      if (id === requestId.current) accept(snapshot, false);
+      settle(null);
+    } catch (error) {
+      settle(
+        id === requestId.current
+          ? { kind: "failed", problem: problemFrom(error) }
+          : null,
+      );
+    }
   };
 
   const latest = useRef({ activeRoot, refresh });
@@ -642,6 +683,8 @@ export function useWorkspace() {
     removeRepository,
     refresh,
     rereadOpenRepository,
+    historyPaging,
+    loadOlderHistory,
     activeRoot,
     scrollTopOf,
     rememberScroll,

@@ -1,6 +1,12 @@
-import type { RepositorySnapshot } from "./repository";
+import type { Problem, RepositorySnapshot } from "./repository";
 
 export const HISTORY_PAGE = 1000;
+
+/** Whether a page of older commits is being read, or why the last read failed. */
+export type HistoryPaging =
+  | { kind: "idle" }
+  | { kind: "loading" }
+  | { kind: "failed"; problem: Problem };
 
 /**
  * A reread keeps every commit already loaded. Once the whole history is

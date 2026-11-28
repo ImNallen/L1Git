@@ -33,6 +33,7 @@ import type { Compare } from "../domain/comparison";
 import type { GraphRow, RowId } from "../domain/graph";
 import { highlightBranch } from "../domain/highlight";
 import type { RowHighlight } from "../domain/highlight";
+import type { HistoryPaging } from "../domain/historyPaging";
 import {
   historyAction,
   navigate,
@@ -102,6 +103,8 @@ const parent = (from: number, to: number) => {
   return `M ${x(from)} ${ROW_CENTER} H ${x(to) - turn} C ${x(to) - turn + Math.sign(turn) * handle} ${ROW_CENTER}, ${x(to)} ${ROW_HEIGHT - handle}, ${x(to)} ${ROW_HEIGHT} V ${ROW_BOTTOM}`;
 };
 const NO_COMMITS: readonly Commit[] = [];
+/** Older commits load once the viewport comes this close to the last row. */
+const PAGE_AHEAD = 30 * ROW_HEIGHT;
 const viewportOf = (scroller: HTMLElement) => ({
   top: scroller.scrollTop,
   height: scroller.clientHeight,
@@ -461,6 +464,51 @@ function MoreRefs({ labels, lane }: { labels: RefLabel[]; lane: number }) {
   );
 }
 
+const commitCount = (count: number) =>
+  `${count.toLocaleString()} commit${count === 1 ? "" : "s"}`;
+
+function HistoryEnd({
+  loaded,
+  truncated,
+  paging,
+  onLoadOlder,
+}: {
+  loaded: number;
+  truncated: boolean;
+  paging: HistoryPaging;
+  onLoadOlder: () => void;
+}) {
+  if (paging.kind === "loading")
+    return (
+      <div className="history-end" role="status" aria-busy="true">
+        Loading older commits…
+      </div>
+    );
+  if (paging.kind === "failed")
+    return (
+      <div className="history-end" role="alert" title={paging.problem.message}>
+        Could not load older commits.
+        <button className="button secondary" onClick={onLoadOlder}>
+          Retry
+        </button>
+      </div>
+    );
+  if (truncated)
+    return (
+      <div className="history-end">
+        <button className="button secondary" onClick={onLoadOlder}>
+          Load older commits
+        </button>
+      </div>
+    );
+  if (loaded === 0) return null;
+  return (
+    <div className="history-end" role="status">
+      Beginning of history · {commitCount(loaded)}
+    </div>
+  );
+}
+
 export type HistoryHandle = {
   openSearch: () => void;
   focus: () => void;
@@ -489,6 +537,8 @@ type Props = {
   hidden: boolean;
   onShowHistory: () => void;
   searchSlot: HTMLElement | null;
+  paging: HistoryPaging;
+  onLoadOlder: () => void;
 };
 
 export function History({
@@ -507,6 +557,8 @@ export function History({
   hidden,
   onShowHistory,
   searchSlot,
+  paging,
+  onLoadOlder,
 }: Props) {
   const {
     snapshot,
@@ -880,6 +932,17 @@ export function History({
     Math.ceil((viewport.top + viewport.height) / ROW_HEIGHT) + OVERSCAN,
   );
   const visible = useMemo(() => rows.slice(first, last), [rows, first, last]);
+  const wantsOlder =
+    snapshot.historyTruncated &&
+    paging.kind === "idle" &&
+    !busy &&
+    !hidden &&
+    rows.length * ROW_HEIGHT - (viewport.top + viewport.height) <
+      Math.max(viewport.height, PAGE_AHEAD);
+  const loadOlder = useEffectEvent(onLoadOlder);
+  useEffect(() => {
+    if (wantsOlder) loadOlder();
+  }, [wantsOlder]);
   const visibleCommits = useMemo(
     () =>
       visibleColumns.has("changes")
@@ -939,7 +1002,11 @@ export function History({
           <HistorySearch
             inputRef={searchInput}
             query={query}
-            count={matchCount(query, matches, selectedOid)}
+            count={
+              snapshot.historyTruncated && query.trim() !== ""
+                ? `${matchCount(query, matches, selectedOid)} in loaded history`
+                : matchCount(query, matches, selectedOid)
+            }
             canStep={searching}
             onQuery={(next) => {
               flushSync(onShowHistory);
@@ -950,7 +1017,15 @@ export function History({
           />,
           searchSlot,
         )}
-      <h2 className="history-heading">{snapshot.name} commits</h2>
+      <div className="history-title">
+        <h2 className="history-heading">{snapshot.name} commits</h2>
+        {snapshot.historyTruncated && (
+          <span className="history-partial" role="status">
+            Showing the newest {commitCount(snapshot.commits.length)} · older
+            history not loaded yet
+          </span>
+        )}
+      </div>
       <div className="history-scroll" ref={scrollRef}>
         <MotionBoundary {...rowMotion} />
         <div
@@ -1179,6 +1254,12 @@ export function History({
             )}
           </tbody>
         </table>
+        <HistoryEnd
+          loaded={snapshot.commits.length}
+          truncated={snapshot.historyTruncated}
+          paging={paging}
+          onLoadOlder={onLoadOlder}
+        />
         {commits.length === 0 && (
           <div className="history-empty">
             <GitBranch size={26} />

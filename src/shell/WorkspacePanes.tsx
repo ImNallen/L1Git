@@ -70,6 +70,8 @@ export function WorkspacePanes({
             onScroll={app.rememberScroll}
             busy={view.busy}
             hidden={view.fileOpen}
+            paging={app.historyPaging}
+            onLoadOlder={() => void app.loadOlderHistory()}
           />
           {fileDiff.kind !== "closed" && (
             <Suspense>
