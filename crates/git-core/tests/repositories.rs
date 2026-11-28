@@ -1,10 +1,10 @@
 use l1_git_core::{
     Base, BaseDetail, Blame, BlameRange, Branch, ChangeStatus, Comparison, Conflict, Coordinator,
-    ErrorKind, FilePatch, HISTORY_LIMIT, Head, IndexObject, LINE_STATS_LIMIT, Limits, LineStats,
+    ErrorKind, FilePatch, HISTORY_PAGE, Head, IndexObject, LINE_STATS_LIMIT, Limits, LineStats,
     MoveSide, Moved, Oid, RepositoryRefs, Request, Response, Side, Sides, Squash, Stages, Stash,
     StatusEntry, Submodule, SubmoduleState, Tag, Target, TargetDetail, Worktree, WorktreePatch,
     WorktreeStatus, blame, commit_detail, file_history, file_patch, line_stats, refs, run,
-    snapshot, worktree_patch, worktree_status,
+    snapshot, snapshot_with_history, worktree_patch, worktree_status,
 };
 use std::{
     fs,
@@ -592,7 +592,7 @@ fn history_keeps_the_newest_commits_across_branches_and_flags_truncation() {
     let initial = fixture.commit("first", "one", "initial");
     git(&fixture.repo, &["branch", "old"]);
     let mut stream = String::new();
-    for index in 0..HISTORY_LIMIT {
+    for index in 0..HISTORY_PAGE {
         let message = format!("commit {index}");
         stream.push_str(&format!(
             "commit refs/heads/main\ncommitter Ada <ada@example.test> 1700000000 +0000\ndata {}\n{message}\n",
@@ -608,7 +608,7 @@ fn history_keeps_the_newest_commits_across_branches_and_flags_truncation() {
         stream.as_bytes(),
     );
     let result = snapshot(fixture.path()).unwrap();
-    assert_eq!(result.commits.len(), HISTORY_LIMIT);
+    assert_eq!(result.commits.len(), HISTORY_PAGE);
     assert!(result.history_truncated);
     assert!(!result.commits.iter().any(|c| c.oid == initial));
     assert!(result.branches.iter().any(|branch| matches!(
@@ -619,6 +619,88 @@ fn history_keeps_the_newest_commits_across_branches_and_flags_truncation() {
         git(&fixture.repo, &["symbolic-ref", "HEAD"]),
         "refs/heads/main"
     );
+}
+
+#[test]
+fn larger_history_reads_extend_the_same_topological_list() {
+    let fixture = Fixture::new();
+    for index in 0..3 {
+        fixture.commit("main", &index.to_string(), &format!("main {index}"));
+    }
+    git(&fixture.repo, &["checkout", "-b", "feature"]);
+    for index in 0..3 {
+        fixture.commit("feature", &index.to_string(), &format!("feature {index}"));
+    }
+    git(&fixture.repo, &["checkout", "main"]);
+    fixture.commit("main", "after", "main after fork");
+    git(
+        &fixture.repo,
+        &["merge", "--no-ff", "feature", "-m", "merge feature"],
+    );
+    git(&fixture.repo, &["tag", "v1"]);
+    git(&fixture.repo, &["checkout", "-b", "topic", "HEAD~2"]);
+    fixture.commit("topic", "topic", "topic work");
+    git(&fixture.repo, &["checkout", "main"]);
+    fixture.commit("main", "tip", "main tip");
+    let detached = fixture._directory.path().join("detached");
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            detached.to_str().unwrap(),
+            "v1",
+        ],
+    );
+    git(
+        &detached,
+        &["commit", "--allow-empty", "-m", "detached only"],
+    );
+    let tip = git(&detached, &["rev-parse", "HEAD"]);
+    let everything = git(
+        &fixture.repo,
+        &[
+            "rev-list",
+            "--topo-order",
+            "--branches",
+            "--remotes",
+            "--tags",
+            "HEAD",
+            &tip,
+            "--",
+        ],
+    );
+    let everything: Vec<&str> = everything.lines().collect();
+    assert_eq!(everything.len(), 11);
+
+    let read = |history: usize| {
+        let result = snapshot_with_history(fixture.path(), history).unwrap();
+        let oids: Vec<String> = result.commits.into_iter().map(|c| c.oid).collect();
+        (oids, result.history_truncated)
+    };
+    assert_eq!(read(0), (vec![], true));
+    let mut joined: Vec<String> = Vec::new();
+    for history in [4, 8, 12] {
+        let (oids, truncated) = read(history);
+        assert_eq!(
+            oids[..joined.len()],
+            joined[..],
+            "{history} extends the last read"
+        );
+        joined.extend(oids[joined.len()..].iter().cloned());
+        assert_eq!(truncated, history < everything.len(), "{history}");
+    }
+    assert_eq!(joined, everything);
+    assert_eq!(
+        joined
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        joined.len()
+    );
+    assert_eq!(read(11), (joined.clone(), false));
+    assert_eq!(read(10), (joined[..10].to_vec(), true));
 }
 
 #[test]

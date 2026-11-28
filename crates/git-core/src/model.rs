@@ -141,6 +141,7 @@ pub struct RepositorySnapshot {
     pub remotes: Vec<Remote>,
     pub commits: Vec<Commit>,
     pub squashes: Vec<Squash>,
+    /// More commits exist beyond the loaded ones.
     pub history_truncated: bool,
 }
 

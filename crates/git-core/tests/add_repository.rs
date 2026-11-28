@@ -1,6 +1,6 @@
 use l1_git_core::{
-    Coordinator, DirectoryEntry, DirectoryKind, ErrorKind, Head, Limits, Request, Response,
-    expand_home, list_directories, run,
+    Coordinator, DirectoryEntry, DirectoryKind, ErrorKind, HISTORY_PAGE, Head, Limits, Request,
+    Response, expand_home, list_directories, run,
 };
 use std::{
     fs,
@@ -300,9 +300,14 @@ fn a_new_repository_is_created_with_missing_parents_and_opens_with_an_unborn_hea
     assert_eq!(created.path, target.to_str().unwrap());
     assert!(target.join(".git").is_dir());
 
-    let Response::Snapshot(snapshot) =
-        run(&core, Request::Snapshot { path: created.path }).unwrap()
-    else {
+    let Response::Snapshot(snapshot) = run(
+        &core,
+        Request::Snapshot {
+            path: created.path,
+            history: HISTORY_PAGE,
+        },
+    )
+    .unwrap() else {
         panic!("the request answered with something else");
     };
     assert_eq!(snapshot.root.as_str(), target.to_str().unwrap());
@@ -395,8 +400,14 @@ fn a_clone_from_a_bare_remote_creates_missing_parents_and_opens() {
         fs::read_to_string(target.join("readme.md")).unwrap(),
         "hello\n"
     );
-    let Response::Snapshot(snapshot) = run(&core, Request::Snapshot { path: cloned.path }).unwrap()
-    else {
+    let Response::Snapshot(snapshot) = run(
+        &core,
+        Request::Snapshot {
+            path: cloned.path,
+            history: HISTORY_PAGE,
+        },
+    )
+    .unwrap() else {
         panic!("the request answered with something else");
     };
     assert_eq!(snapshot.commits.len(), 1);

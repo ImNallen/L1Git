@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, it } from "vitest";
 import { buildGraph } from "../../src/domain/graph";
+import { HISTORY_PAGE } from "../../src/domain/historyPaging";
 import { refLabels } from "../../src/domain/refs";
 import {
   snapshotSchema,
@@ -66,7 +67,7 @@ function gitLog(repo: string) {
       "--topo-order",
       "--format=%H%x00%P%x00%s%x00%an%x00%ae%x00%at",
       "-z",
-      "--max-count=50001",
+      `--max-count=${HISTORY_PAGE + 1}`,
       "--branches",
       "--remotes",
       "--tags",
@@ -84,7 +85,7 @@ async function sample(repo: string): Promise<Sample> {
   const response = await fetch(`${bridge}/api/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: origin },
-    body: JSON.stringify({ op: "snapshot", path: repo }),
+    body: JSON.stringify({ op: "snapshot", path: repo, history: HISTORY_PAGE }),
   });
   const text = await response.text();
   const request = performance.now() - start;

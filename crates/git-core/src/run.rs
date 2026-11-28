@@ -53,6 +53,8 @@ pub enum Request {
     },
     Snapshot {
         path: String,
+        /// How many of the newest commits to load.
+        history: usize,
     },
     Refs {
         path: String,
@@ -306,9 +308,11 @@ pub fn run(coordinator: &Coordinator, request: Request) -> Result<Response, Repo
         Request::RebaseAbort { path, of, head } => {
             Response::RebaseAbort(coordinator.abort_rebase(&path, &of, &head)?)
         }
-        Request::Snapshot { path } => {
-            Response::Snapshot(snapshot_within(&path, deadline(LocalRead::Snapshot))?)
-        }
+        Request::Snapshot { path, history } => Response::Snapshot(snapshot_within(
+            &path,
+            history,
+            deadline(LocalRead::Snapshot),
+        )?),
         Request::Refs { path } => Response::Refs(refs_within(&path, deadline(LocalRead::Refs))?),
         Request::CommitDetail { path, comparison } => Response::CommitDetail(commit_detail_within(
             &path,

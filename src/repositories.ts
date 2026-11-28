@@ -28,8 +28,8 @@ import { run } from "./repositoryWire";
 export const mac = navigator.userAgent.includes("Mac");
 export const macNative = native && mac;
 
-export async function snapshot(path: string) {
-  return (await run({ op: "snapshot", path })).data;
+export async function snapshot(path: string, history: number) {
+  return (await run({ op: "snapshot", path, history })).data;
 }
 
 export async function refs(path: RepositoryRoot) {
