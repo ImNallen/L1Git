@@ -76,12 +76,12 @@ export async function restoreArtifact(
           .flatMap((page) => page.jobs)
           .some(
             (job) =>
-              job.name === `Build ${name.slice("bundles-".length)}` &&
+              job.name === `Sign ${name.slice("bundles-".length)}` &&
               job.conclusion === "success",
           )
       ) {
         throw new Error(
-          `Successful build artifact ${name} is missing. Start a new run; do not rebuild signed assets in this run.`,
+          `Successfully signed artifact ${name} is missing. Start a new run; do not re-sign assets in this run.`,
         );
       }
     }

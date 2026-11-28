@@ -30,9 +30,7 @@ on:
       - pnpm-lock.yaml
       - docs/releasing.md
 
-permissions:
-  contents: read
-  actions: read
+permissions: {}
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('release-pr-{0}', github.ref) || 'release' }}
@@ -43,18 +41,21 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       action: ${{ steps.plan.outputs.action }}
       version: ${{ steps.plan.outputs.version }}
       sha: ${{ steps.plan.outputs.sha }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
       - id: plan
@@ -68,7 +69,7 @@ jobs:
           RUN_STARTED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
           export RUN_STARTED_AT
           node scripts/release-plan.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.plan.outputs.restored != 'true'
         with:
           name: release-plan
@@ -85,6 +86,12 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
         shell: bash
         run: |
           missing=()
@@ -95,6 +102,14 @@ jobs:
             echo "::error::Set the signing secrets listed in docs/releasing.md. Missing: ${missing[*]}"
             exit 1
           fi
+          windows=(AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET ARTIFACT_SIGNING_ENDPOINT ARTIFACT_SIGNING_ACCOUNT ARTIFACT_SIGNING_PROFILE)
+          for name in "${windows[@]}"; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} && ${#missing[@]} < ${#windows[@]} )); then
+            echo "::error::Windows signing is partly configured. Set all or none of ${windows[*]}. Missing: ${missing[*]}"
+            exit 1
+          fi
 
       - name: Restore the disposable PR signing key
         id: test-key
@@ -102,7 +117,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-assets.mjs restore dry-run-signing dry-run-signing
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         if: steps.plan.outputs.action == 'dry-run' && steps.test-key.outputs.restored != 'true'
       - name: Generate an ephemeral updater key for this PR run
         if: steps.plan.outputs.action == 'dry-run' && steps.test-key.outputs.restored != 'true'
@@ -111,7 +126,7 @@ jobs:
           pnpm install --frozen-lockfile
           mkdir -p dry-run-signing
           pnpm tauri signer generate --ci --password '' --write-keys dry-run-signing/updater.key > "$RUNNER_TEMP/test-key-generation.log"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.plan.outputs.action == 'dry-run' && steps.test-key.outputs.restored != 'true'
         with:
           name: dry-run-signing
@@ -137,6 +152,9 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: bash
@@ -144,25 +162,25 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - name: Check out release tooling from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.workflow_sha }}
           path: .release-tools
           sparse-checkout: scripts
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-plan
           path: .plan
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.plan.outputs.action == 'dry-run'
         with:
           name: dry-run-signing
@@ -173,13 +191,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.id }}
         run: node .release-tools/scripts/release-assets.mjs restore "bundles-$TARGET" staged .plan/plan.json
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         if: steps.restore.outputs.restored != 'true'
-      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: dtolnay/rust-toolchain@2b28c52cef68d77e9a4de0b428559db37728c04f # 1.93.0
         if: steps.restore.outputs.restored != 'true'
         with:
           targets: ${{ matrix.rustTargets }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.restore.outputs.restored != 'true'
         with:
           prefix-key: release-${{ matrix.id }}
@@ -191,7 +209,7 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libwebkit2gtk-4.1-dev patchelf pkg-config xdg-utils xvfb xauth
       - if: steps.restore.outputs.restored != 'true'
         run: pnpm install --frozen-lockfile
-      - name: Stamp the build version and remove the development signing identity
+      - name: Stamp the build version, drop the development signing identity, and create a placeholder updater key
         if: steps.restore.outputs.restored != 'true'
         env:
           ACTION: ${{ needs.plan.outputs.action }}
@@ -205,26 +223,69 @@ jobs:
             jq '.bundle.macOS.signingIdentity = null' release.conf.json > release-signed.conf.json
             mv release-signed.conf.json release.conf.json
           fi
-      - name: Package with the disposable PR updater key
-        if: steps.restore.outputs.restored != 'true' && needs.plan.outputs.action == 'dry-run'
+          pnpm tauri signer generate --ci --password '' --write-keys "$RUNNER_TEMP/placeholder-updater.key" > /dev/null
+      - name: Configure Windows Authenticode signing
+        id: windows-signing
+        if: steps.restore.outputs.restored != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ACTION: ${{ needs.plan.outputs.action }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ needs.plan.outputs.action == 'publish' && secrets.ARTIFACT_SIGNING_ENDPOINT || '' }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ needs.plan.outputs.action == 'publish' && secrets.ARTIFACT_SIGNING_ACCOUNT || '' }}
+          ARTIFACT_SIGNING_PROFILE: ${{ needs.plan.outputs.action == 'publish' && secrets.ARTIFACT_SIGNING_PROFILE || '' }}
+          CLIENT_VERSION: 1.0.151
+          CLIENT_SHA256: 35375a4bc4e1102da729fc3d8d9925f774c3baae6b8b7ff6398d948ca9ab0d8a
+        run: |
+          if ($env:ACTION -ne 'publish' -or !$env:ARTIFACT_SIGNING_ENDPOINT) {
+            $reason = if ($env:ACTION -ne 'publish') { 'dry runs never receive signing secrets' } else { 'the Artifact Signing secrets are not set' }
+            $level = if ($env:ACTION -eq 'publish') { 'warning' } else { 'notice' }
+            Write-Output "::${level}::Windows Authenticode signing skipped because $reason. The installer and app are unsigned."
+            "Windows Authenticode signing skipped because $reason." >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          $package = Join-Path $env:RUNNER_TEMP 'artifact-signing.zip'
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/$env:CLIENT_VERSION/microsoft.artifactsigning.client.$env:CLIENT_VERSION.nupkg" -OutFile $package
+          $hash = (Get-FileHash $package -Algorithm SHA256).Hash
+          if ($hash -ne $env:CLIENT_SHA256) { throw "Artifact Signing client checksum is $hash, expected $env:CLIENT_SHA256" }
+          $client = Join-Path $env:RUNNER_TEMP 'artifact-signing'
+          Expand-Archive $package $client
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (!$signtool) { throw 'The Windows SDK has no x64 signtool.exe' }
+          $metadata = Join-Path $env:RUNNER_TEMP 'artifact-signing.json'
+          @{
+            Endpoint = $env:ARTIFACT_SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:ARTIFACT_SIGNING_ACCOUNT
+            CertificateProfileName = $env:ARTIFACT_SIGNING_PROFILE
+            ExcludeCredentials = @('ManagedIdentityCredential', 'WorkloadIdentityCredential', 'SharedTokenCacheCredential', 'VisualStudioCredential',
+              'VisualStudioCodeCredential', 'AzurePowerShellCredential', 'AzureDeveloperCliCredential', 'InteractiveBrowserCredential')
+          } | ConvertTo-Json | Set-Content $metadata
+          $config = Get-Content release.conf.json -Raw | ConvertFrom-Json -AsHashtable
+          $config.bundle.windows = @{ signCommand = @{ cmd = $signtool.FullName; args = @(
+            'sign', '/v', '/fd', 'SHA256', '/tr', 'http://timestamp.acs.microsoft.com', '/td', 'SHA256',
+            '/dlib', (Join-Path $client 'bin\x64\Azure.CodeSigning.Dlib.dll'), '/dmdf', $metadata, '%1') } }
+          $config | ConvertTo-Json -Depth 10 | Set-Content release.conf.json
+          "enabled=true" >> $env:GITHUB_OUTPUT
+      - name: Compile without signing credentials
+        if: steps.restore.outputs.restored != 'true'
         env:
           BUILD_ARGS: ${{ matrix.args }}
         run: |
-          TAURI_SIGNING_PRIVATE_KEY=$(cat .test-signing/updater.key)
-          export TAURI_SIGNING_PRIVATE_KEY
-          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
           read -r -a build_args <<< "$BUILD_ARGS"
-          pnpm tauri build --ci "${build_args[@]}" --config release.conf.json -- --locked
-      - name: Sign updater artifacts for publication
-        if: steps.restore.outputs.restored != 'true' && needs.plan.outputs.action == 'publish' && runner.os != 'macOS'
+          pnpm tauri build --ci --no-bundle "${build_args[@]}" --config release.conf.json -- --locked
+      - name: Bundle with the placeholder updater key
+        if: steps.restore.outputs.restored != 'true' && !(runner.os == 'macOS' && needs.plan.outputs.action == 'publish')
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           BUILD_ARGS: ${{ matrix.args }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ runner.temp }}/placeholder-updater.key
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          AZURE_TENANT_ID: ${{ steps.windows-signing.outputs.enabled == 'true' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ steps.windows-signing.outputs.enabled == 'true' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ steps.windows-signing.outputs.enabled == 'true' && secrets.AZURE_CLIENT_SECRET || '' }}
         run: |
           read -r -a build_args <<< "$BUILD_ARGS"
-          pnpm tauri build --ci "${build_args[@]}" --config release.conf.json -- --locked
-      - name: Sign and notarize macOS for publication
+          pnpm tauri bundle --ci "${build_args[@]}" --config release.conf.json
+      - name: Bundle, sign and notarize macOS for publication
         if: steps.restore.outputs.restored != 'true' && needs.plan.outputs.action == 'publish' && runner.os == 'macOS'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -232,12 +293,12 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ runner.temp }}/placeholder-updater.key
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           BUILD_ARGS: ${{ matrix.args }}
         run: |
           read -r -a build_args <<< "$BUILD_ARGS"
-          pnpm tauri build --ci "${build_args[@]}" --config release.conf.json -- --locked
+          pnpm tauri bundle --ci "${build_args[@]}" --config release.conf.json
           app="target/universal-apple-darwin/release/bundle/macos/L1 Git.app"
           codesign --verify --deep --strict "$app"
           codesign -dv --verbose=4 "$app" 2> signature.txt
@@ -253,7 +314,9 @@ jobs:
       - name: Install and smoke-test the Windows package
         if: steps.restore.outputs.restored != 'true' && runner.os == 'Windows'
         shell: pwsh
-        run: ./.release-tools/scripts/smoke-windows.ps1 -BundleDirectory '${{ matrix.bundleDirectory }}' -Version $env:VERSION
+        env:
+          SIGNED: ${{ steps.windows-signing.outputs.enabled }}
+        run: ./.release-tools/scripts/smoke-windows.ps1 -BundleDirectory '${{ matrix.bundleDirectory }}' -Version $env:VERSION -Signed:($env:SIGNED -eq 'true')
       - name: Verify both macOS slices and app/package versions
         if: steps.restore.outputs.restored != 'true' && runner.os == 'macOS'
         env:
@@ -309,13 +372,94 @@ jobs:
           [[ -n "$deb_id" && "$deb_id" == "$image_id" ]]
           [[ "${image[0]##*/}" == *"_$VERSION"_* ]]
           smoke "${image[0]}"
-      - name: Stage verified bundles with release metadata
+      - name: Stage verified bundles for updater signing
         if: steps.restore.outputs.restored != 'true'
         env:
           TARGET: ${{ matrix.id }}
           BUNDLE_DIRECTORY: ${{ matrix.bundleDirectory }}
         run: node .release-tools/scripts/release-assets.mjs stage .plan/plan.json "$TARGET" "$BUNDLE_DIRECTORY" staged
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.restore.outputs.restored != 'true'
+        with:
+          name: unsigned-${{ matrix.id }}
+          path: staged/*
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  sign:
+    name: Sign ${{ matrix.id }}
+    needs: [plan, build]
+    if: needs.plan.outputs.action != 'skip'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      ACTION: ${{ needs.plan.outputs.action }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TARGET: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-plan
+          path: .plan
+      - name: Restore successfully signed bundles before considering re-signing
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-assets.mjs restore "bundles-$TARGET" staged .plan/plan.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.restore.outputs.restored != 'true'
+        with:
+          name: unsigned-${{ matrix.id }}
+          path: unsigned
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.restore.outputs.restored != 'true' && needs.plan.outputs.action == 'dry-run'
+        with:
+          name: dry-run-signing
+          path: .test-signing
+      - name: Install the pinned Tauri signer
+        if: steps.restore.outputs.restored != 'true'
+        env:
+          SIGNER_URL: https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.2/cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          SIGNER_SHA256: 35c7b50266256cb6d5f757608d7097a59a5faeb0c75879ee1f504652a9b6087e
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cargo-tauri.tgz" "$SIGNER_URL"
+          echo "$SIGNER_SHA256  $RUNNER_TEMP/cargo-tauri.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/tauri-signer"
+          tar -xzf "$RUNNER_TEMP/cargo-tauri.tgz" -C "$RUNNER_TEMP/tauri-signer" cargo-tauri
+          "$RUNNER_TEMP/tauri-signer/cargo-tauri" --version
+      - name: Replace placeholder updater signatures
+        if: steps.restore.outputs.restored != 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.action == 'publish' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.action == 'publish' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          if [[ "$ACTION" == dry-run ]]; then
+            TAURI_SIGNING_PRIVATE_KEY=$(cat .test-signing/updater.key)
+            export TAURI_SIGNING_PRIVATE_KEY
+          fi
+          signatures=(unsigned/*.sig)
+          [[ -f "${signatures[0]}" ]]
+          for signature in "${signatures[@]}"; do
+            rm "$signature"
+            "$RUNNER_TEMP/tauri-signer/cargo-tauri" signer sign --app-version "$VERSION" "${signature%.sig}"
+          done
+          node scripts/release-assets.mjs stage .plan/plan.json "$TARGET" unsigned staged
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.restore.outputs.restored != 'true'
         with:
           name: bundles-${{ matrix.id }}
@@ -324,28 +468,30 @@ jobs:
           retention-days: 30
 
   verify:
-    needs: [plan, ci, build]
+    needs: [plan, ci, build, sign]
     if: needs.plan.outputs.action != 'skip'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: scripts
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-plan
           path: .plan
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: bundles-*
           path: assets
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.plan.outputs.action == 'dry-run'
         with:
           name: dry-run-signing
@@ -354,7 +500,7 @@ jobs:
         env:
           UPDATER_PUBKEY_FILE: ${{ needs.plan.outputs.action == 'dry-run' && '.test-signing/updater.key.pub' || 'scripts/updater-public-key.txt' }}
         run: node scripts/release-assets.mjs verify .plan/plan.json assets release-manifest.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-manifest-${{ github.run_attempt }}
           path: |
@@ -363,10 +509,10 @@ jobs:
           retention-days: 30
       - name: Report packaging dry run
         if: needs.plan.outputs.action == 'dry-run'
-        run: echo 'All required bundles and metadata verified. macOS uses ad hoc signing; updater signatures use the disposable PR key. See bundles-* and release-manifest artifacts.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'All required bundles and metadata verified. macOS uses ad hoc signing, Windows is not Authenticode-signed, and the sign jobs used the disposable PR updater key. See bundles-* and release-manifest artifacts.' >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    needs: [plan, ci, build, verify]
+    needs: [plan, ci, build, sign, verify]
     if: needs.plan.outputs.action == 'publish'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -374,19 +520,19 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: scripts
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-plan
           path: .plan
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: bundles-*
           path: assets

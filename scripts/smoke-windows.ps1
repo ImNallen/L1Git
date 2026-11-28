@@ -1,11 +1,17 @@
 param(
     [Parameter(Mandatory)][string]$BundleDirectory,
-    [Parameter(Mandatory)][string]$Version
+    [Parameter(Mandatory)][string]$Version,
+    [switch]$Signed
 )
 
 $ErrorActionPreference = 'Stop'
 $installers = @(Get-ChildItem (Join-Path $BundleDirectory 'nsis/*.exe'))
 if ($installers.Count -ne 1) { throw "Expected one NSIS installer, found $($installers.Count)" }
+function Assert-Signed([string]$Path) {
+    $signature = Get-AuthenticodeSignature $Path
+    if ($signature.Status -ne 'Valid') { throw "$Path has no valid Authenticode signature: $($signature.Status) $($signature.StatusMessage)" }
+}
+if ($Signed) { Assert-Signed $installers[0].FullName }
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) "l1git-smoke-$([guid]::NewGuid())"
 $install = Join-Path $scratch 'L1 Git'
 $previousAppData = $env:APPDATA
@@ -23,6 +29,10 @@ try {
     $pe = [BitConverter]::ToInt32($bytes, 0x3c)
     if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'Installed executable is not x64' }
     if ([BitConverter]::ToUInt16($bytes, $pe + 24 + 68) -ne 2) { throw 'Release executable opens a console' }
+    if ($Signed) {
+        Assert-Signed $executable
+        Assert-Signed (Join-Path $install 'uninstall.exe')
+    }
     $env:APPDATA = Join-Path $scratch 'roaming'
     $env:LOCALAPPDATA = Join-Path $scratch 'local'
     $app = Start-Process -FilePath $executable -WorkingDirectory $install -PassThru
@@ -40,6 +50,7 @@ try {
     if ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -ne 'L1 Git') {
         throw 'Installed app lost the L1 Git window after opening it'
     }
+    if ($Signed) { Write-Output 'The installer, installed executable and uninstaller have valid Authenticode signatures.' }
     Write-Output "Installed Windows x64 $Version, saw the L1 Git window after $openedAfter seconds, and kept it open for 15 more."
 } finally {
     if ($null -ne $app -and !$app.HasExited) { Stop-Process -Id $app.Id -Force }
