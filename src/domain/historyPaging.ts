@@ -9,14 +9,33 @@ export type HistoryPaging =
   | { kind: "failed"; problem: Problem };
 
 /**
- * A reread keeps every commit already loaded. Once the whole history is
- * loaded it reads a page more, so new commits don't push the first one out.
+ * A reread reads a page past the loaded commits, so commits that arrived
+ * since can't push loaded ones out. `keepLoaded` trims the extra back off.
  */
 export function historyToReread(loaded: RepositorySnapshot | null): number {
-  if (loaded === null) return HISTORY_PAGE;
-  const count = loaded.commits.length;
-  return Math.max(
-    HISTORY_PAGE,
-    loaded.historyTruncated ? count : count + HISTORY_PAGE,
-  );
+  return (loaded?.commits.length ?? 0) + HISTORY_PAGE;
+}
+
+/**
+ * Ends a reread at the commit the loaded history ended with. A reread that
+ * no longer has that commit keeps everything it read.
+ */
+export function keepLoaded(
+  loaded: RepositorySnapshot | null,
+  read: RepositorySnapshot,
+): RepositorySnapshot {
+  const last = loaded?.commits.at(-1);
+  if (last === undefined) return read;
+  const end = read.commits.findIndex((commit) => commit.oid === last.oid) + 1;
+  if (end === 0 || end === read.commits.length) return read;
+  const commits = read.commits.slice(0, end);
+  const kept = new Set(commits.map((commit) => commit.oid));
+  return {
+    ...read,
+    commits,
+    squashes: read.squashes.filter(
+      (squash) => kept.has(squash.commit) && kept.has(squash.tip),
+    ),
+    historyTruncated: true,
+  };
 }

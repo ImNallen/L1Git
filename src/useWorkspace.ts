@@ -30,7 +30,11 @@ import {
 } from "./domain/recents";
 import type { Catalog, RecentRepository } from "./domain/recents";
 import { shownText } from "./domain/lineSelection";
-import { HISTORY_PAGE, historyToReread } from "./domain/historyPaging";
+import {
+  HISTORY_PAGE,
+  historyToReread,
+  keepLoaded,
+} from "./domain/historyPaging";
 import type { HistoryPaging } from "./domain/historyPaging";
 import { problemFrom } from "./domain/repository";
 import {
@@ -253,9 +257,10 @@ export function useWorkspace() {
     ) => {
       const id = ++requestId.current;
       try {
-        const snapshot = await repositories.snapshot(
-          path,
-          historyToReread(previous?.snapshot ?? null),
+        const loaded = previous?.snapshot ?? null;
+        const snapshot = keepLoaded(
+          loaded,
+          await repositories.snapshot(path, historyToReread(loaded)),
         );
         if (id === requestId.current) accept(snapshot, rememberRepository);
       } catch (error) {

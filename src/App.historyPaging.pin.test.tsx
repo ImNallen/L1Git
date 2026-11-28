@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import {
   get,
   historyRow,
+  inspectorTitle,
   installHarness,
   mountApp,
   query,
@@ -171,4 +172,41 @@ it("a reread after the whole history loaded still reaches its first commit", asy
   await app.refocusWindow();
   expect(get("status", "Beginning of history · 2,346 commits")).toBeTruthy();
   expect(partial()).toBeNull();
+});
+
+it("a refresh with new commits keeps every loaded commit and the selection", async () => {
+  const app = await mountApp({ world: longHistory });
+  await app.click(get("button", "Load older commits"));
+  await scrollToRow(app, 1_750);
+  await app.click(historyRow("Older 1744,"));
+  expect(inspectorTitle()).toBe("Older 1744");
+  const pin = app.bridge.world.snapshots.get(PIN)!;
+  const tip = pin.commits[0]!;
+  const newer = Array.from({ length: 300 }, (_, index) => ({
+    ...tip,
+    oid: oidSchema.parse(`e${index.toString(16).padStart(39, "0")}`),
+    parents: [
+      index + 1 < 300
+        ? oidSchema.parse(`e${(index + 1).toString(16).padStart(39, "0")}`)
+        : tip.oid,
+    ],
+    subject: `Newer ${index}`,
+  }));
+  app.bridge.world.snapshots.set(PIN, {
+    ...pin,
+    commits: [...newer, ...pin.commits],
+  });
+  app.bridge.reset();
+  app.dom.clock.offset += 5_000;
+  await app.refocusWindow();
+  const rereads = app.bridge.log
+    .filter((request) => request.op === "snapshot")
+    .map((request) => request.history);
+  expect(rereads.length).toBeGreaterThan(0);
+  expect(rereads.every((history) => history === 3_000)).toBe(true);
+  expect(rowCount()).toBe(2_300);
+  expect(partial()?.textContent).toMatch(/^Showing the newest 2,300 commits/);
+  expect(inspectorTitle()).toBe("Older 1744");
+  await scrollToRow(app, 2_050);
+  expect(selectedRow()).toMatch(/^Older 1744,/);
 });
