@@ -30,6 +30,7 @@ import {
 } from "./domain/recents";
 import type { Catalog, RecentRepository } from "./domain/recents";
 import { shownText } from "./domain/lineSelection";
+import { HISTORY_PAGE, historyToReread } from "./domain/historyPaging";
 import { problemFrom } from "./domain/repository";
 import {
   cacheSnapshot,
@@ -251,7 +252,10 @@ export function useWorkspace() {
     ) => {
       const id = ++requestId.current;
       try {
-        const snapshot = await repositories.snapshot(path);
+        const snapshot = await repositories.snapshot(
+          path,
+          historyToReread(previous?.snapshot ?? null),
+        );
         if (id === requestId.current) accept(snapshot, rememberRepository);
       } catch (error) {
         if (id === requestId.current)
@@ -305,7 +309,7 @@ export function useWorkspace() {
   ): Promise<Added> => {
     const id = requestId.current;
     try {
-      const snapshot = await repositories.snapshot(path);
+      const snapshot = await repositories.snapshot(path, HISTORY_PAGE);
       if (id !== requestId.current || signal.aborted)
         return { kind: "superseded" };
       requestId.current++;

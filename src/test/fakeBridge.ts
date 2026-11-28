@@ -296,7 +296,22 @@ function worktreeReview(request: BridgeRequest, world: World) {
 }
 
 const handlers: Record<string, Handler> = {
-  snapshot: (request, world) => known(world.snapshots, request.path),
+  snapshot: (request, world) => {
+    const snapshot = known(world.snapshots, request.path);
+    const { history } = request;
+    if (typeof history !== "number")
+      throw new Error("A snapshot request names how many commits to read.");
+    const commits = snapshot.commits.slice(0, history);
+    const loaded = new Set(commits.map((commit) => commit.oid));
+    return {
+      ...snapshot,
+      commits,
+      squashes: snapshot.squashes.filter(
+        (squash) => loaded.has(squash.commit) && loaded.has(squash.tip),
+      ),
+      historyTruncated: snapshot.commits.length > history,
+    };
+  },
   refs: (request, world) => {
     const { root, name, head, branches, tags, stashes, submodules } = known(
       world.snapshots,

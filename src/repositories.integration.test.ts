@@ -71,6 +71,9 @@ import {
 } from "./domain/host";
 import { pullCheckoutSchema } from "./domain/pullRequestCheckout";
 import { createDrafts } from "./drafts";
+import { buildGraph } from "./domain/graph";
+import { historyRows } from "./domain/worktree";
+import { HISTORY_PAGE } from "./domain/historyPaging";
 import { createHostClient } from "./host";
 import { requestOps } from "./repositoryWire";
 
@@ -203,7 +206,11 @@ afterAll(async () => {
 
 describe("real Rust transport contract", () => {
   it("parses a real repository with every branch's history and reads first-parent merge details", async () => {
-    const response = await post({ op: "snapshot", path: fixture.repository });
+    const response = await post({
+      op: "snapshot",
+      history: HISTORY_PAGE,
+      path: fixture.repository,
+    });
     const snapshot = snapshotEnvelope.parse(await response.json()).data;
     expect(snapshot.name).toBe("l1-demo");
     expect(snapshot.head.kind).toBe("attached");
@@ -301,7 +308,13 @@ describe("real Rust transport contract", () => {
 
   it("compares two commits and a commit with a dirty worktree", async () => {
     const { commits } = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.repository })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.repository,
+        })
+      ).json(),
     ).data;
     const root = commits.find((commit) => commit.parents.length === 0);
     const merge = commits.find((commit) => commit.parents.length === 2);
@@ -344,7 +357,11 @@ describe("real Rust transport contract", () => {
 
     const sync = snapshotEnvelope.parse(
       await (
-        await post({ op: "snapshot", path: fixture.sync.repository })
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.sync.repository,
+        })
       ).json(),
     ).data;
     const dirty = realpathSync(fixture.sync.dirty);
@@ -388,7 +405,13 @@ describe("real Rust transport contract", () => {
 
   it("reads text, binary, and root file patches and rejects unchanged paths", async () => {
     const { branches, commits } = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.repository })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.repository,
+        })
+      ).json(),
     ).data;
     const remoteTip = branches.find(
       (branch) =>
@@ -454,7 +477,13 @@ describe("real Rust transport contract", () => {
 
   it("reads a file's history and blame, and notices for binary and deleted files", async () => {
     const { branches, commits } = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.repository })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.repository,
+        })
+      ).json(),
     ).data;
     const inspector = commits.find(
       (commit) =>
@@ -532,7 +561,13 @@ describe("real Rust transport contract", () => {
 
   it("counts root, merge, and binary changes against the inspector's diff base", async () => {
     const { commits } = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.repository })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.repository,
+        })
+      ).json(),
     ).data;
     const oid = (subject: string) =>
       commits.find((commit) => commit.subject === subject)?.oid;
@@ -555,10 +590,126 @@ describe("real Rust transport contract", () => {
     ]);
   });
 
+  it("pages 2,500 commits with branches and merges 1,000 at a time into one continuous graph", async () => {
+    const repository = join(fixture.root, "long-history");
+    execFileSync("git", [
+      "init",
+      "--quiet",
+      "--initial-branch=main",
+      repository,
+    ]);
+    const stream: string[] = [];
+    let mark = 0;
+    const commit = (branch: string, parents: number[]) => {
+      mark += 1;
+      const message = `${branch} ${mark}`;
+      stream.push(
+        `commit refs/heads/${branch}`,
+        `mark :${mark}`,
+        `committer Ada <ada@example.test> ${1_700_000_000 + mark} +0000`,
+        `data ${message.length}`,
+        message,
+        ...parents.map((parent, index) =>
+          index === 0 ? `from :${parent}` : `merge :${parent}`,
+        ),
+        `M 644 inline file`,
+        `data ${String(mark).length}`,
+        String(mark),
+      );
+      return mark;
+    };
+    let main = commit("main", []);
+    for (let round = 0; mark < 2_500; round += 1) {
+      if (round % 40 === 39 && 2_500 - mark >= 5) {
+        let side = main;
+        for (let step = 0; step < 4; step += 1)
+          side = commit(`topic-${round}`, [side]);
+        main = commit("main", [main, side]);
+      } else if (round % 150 === 149 && 2_500 - mark >= 2) {
+        commit(`stale-${round}`, [commit(`stale-${round}`, [main])]);
+      } else main = commit("main", [main]);
+      if (round % 500 === 0)
+        stream.push(`reset refs/tags/v${round}`, `from :${main}`);
+    }
+    execFileSync("git", ["-C", repository, "fast-import", "--quiet"], {
+      input: `${stream.join("\n")}\n`,
+    });
+    const everything = execFileSync(
+      "git",
+      [
+        "-C",
+        repository,
+        "rev-list",
+        "--topo-order",
+        "--branches",
+        "--remotes",
+        "--tags",
+        "HEAD",
+        "--",
+      ],
+      { encoding: "utf8" },
+    )
+      .trim()
+      .split("\n");
+    expect(everything).toHaveLength(2_500);
+
+    const pages = [];
+    for (const history of [1_000, 2_000, 3_000])
+      pages.push(
+        snapshotEnvelope.parse(
+          await (
+            await post({ op: "snapshot", history, path: repository })
+          ).json(),
+        ).data,
+      );
+    expect(pages.map((page) => page.historyTruncated)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    const loaded = pages.map((page) =>
+      page.commits.map((commit) => commit.oid),
+    );
+    expect(loaded.map((oids) => oids.length)).toEqual([1_000, 2_000, 2_500]);
+    for (const [index, oids] of loaded.entries())
+      expect(oids, `page ${index + 1}`).toEqual(
+        everything.slice(0, oids.length),
+      );
+    expect(new Set(loaded[2]).size).toBe(2_500);
+    expect(
+      pages[2]!.commits.filter((commit) => commit.parents.length > 1).length,
+    ).toBeGreaterThan(50);
+    expect(pages[2]!.branches.length).toBeGreaterThan(50);
+
+    const graphs = pages.map((page) =>
+      buildGraph(
+        historyRows(page.commits, page.worktrees, new Map()),
+        page.squashes,
+      ),
+    );
+    for (const [index, boundary] of [1_000, 2_000].entries()) {
+      const before = loaded[index]!;
+      expect(
+        before.map((oid) => graphs[index]!.rows.get(oid)),
+        `rows above ${boundary}`,
+      ).toEqual(before.map((oid) => graphs[2]!.rows.get(oid)));
+      const wanted = new Set(
+        pages[index]!.commits.flatMap((commit) => commit.parents),
+      );
+      const continued = loaded[2]!
+        .slice(boundary)
+        .find((oid) => wanted.has(oid));
+      expect(continued, `a parent below ${boundary}`).toBeDefined();
+      expect(graphs[2]!.rows.get(continued!)?.incoming).toBe(true);
+    }
+  });
+
   it("reads the same refs as the snapshot without history", async () => {
     for (const path of [fixture.repository, fixture.unborn, fixture.detached]) {
       const snapshot = snapshotEnvelope.parse(
-        await (await post({ op: "snapshot", path })).json(),
+        await (
+          await post({ op: "snapshot", history: HISTORY_PAGE, path })
+        ).json(),
       ).data;
       const refs = refsEnvelope.parse(
         await (await post({ op: "refs", path })).json(),
@@ -617,7 +768,7 @@ describe("real Rust transport contract", () => {
     ).data;
     expect(created.path).toBe(join(scratch, "created"));
     const opened = answer("snapshot", snapshotSchema).parse(
-      await run({ op: "snapshot", path: created.path }),
+      await run({ op: "snapshot", history: HISTORY_PAGE, path: created.path }),
     ).data;
     expect(opened.head.kind).toBe("unborn");
 
@@ -709,7 +860,9 @@ describe("real Rust transport contract", () => {
       },
     ]);
     const snapshot = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: scratch })).json(),
+      await (
+        await post({ op: "snapshot", history: HISTORY_PAGE, path: scratch })
+      ).json(),
     ).data;
     expect(snapshot.commits.map((commit) => commit.oid)).not.toContain(stash);
     const detail = answer("commitDetail", detailSchema).parse(
@@ -731,7 +884,13 @@ describe("real Rust transport contract", () => {
 
   it("reports empty, detached, bare, and missing states through the same contract", async () => {
     const unborn = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.unborn })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.unborn,
+        })
+      ).json(),
     ).data;
     expect(unborn.head).toEqual({
       kind: "unborn",
@@ -739,7 +898,13 @@ describe("real Rust transport contract", () => {
     });
     expect(unborn.commits).toEqual([]);
     const detached = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.detached })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.detached,
+        })
+      ).json(),
     ).data;
     expect(detached.head.kind).toBe("detached");
     expect(detached.root).not.toBe(unborn.root);
@@ -749,13 +914,23 @@ describe("real Rust transport contract", () => {
     });
     expect(
       failure.parse(
-        await (await post({ op: "snapshot", path: fixture.remote })).json(),
+        await (
+          await post({
+            op: "snapshot",
+            history: HISTORY_PAGE,
+            path: fixture.remote,
+          })
+        ).json(),
       ).error.kind,
     ).toBe("bareRepository");
     expect(
       failure.parse(
         await (
-          await post({ op: "snapshot", path: `${fixture.root}/missing` })
+          await post({
+            op: "snapshot",
+            history: HISTORY_PAGE,
+            path: `${fixture.root}/missing`,
+          })
         ).json(),
       ).error.kind,
     ).toBe("missingPath");
@@ -1228,8 +1403,19 @@ describe("real Rust transport contract", () => {
         .status,
     ).toBe(404);
     expect(
-      await rejected({ op: "snapshot", path: fixture.repository, extra: 1 }),
-    ).toEqual({ status: 400, error: "unknown field `extra`, expected `path`" });
+      await rejected({
+        op: "snapshot",
+        history: HISTORY_PAGE,
+        path: fixture.repository,
+        extra: 1,
+      }),
+    ).toEqual({
+      status: 400,
+      error: "unknown field `extra`, expected `path` or `history`",
+    });
+    expect(
+      await rejected({ op: "snapshot", path: fixture.repository }),
+    ).toEqual({ status: 400, error: "missing field `history`" });
     expect(
       await rejected({
         op: "refs",
@@ -2221,7 +2407,9 @@ describe("real Rust writes, undo, and redo", () => {
       "refs/heads/feat/history",
     );
     const listed = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path })).json(),
+      await (
+        await post({ op: "snapshot", history: HISTORY_PAGE, path })
+      ).json(),
     ).data.worktrees;
     expect(
       listed.map(({ root, current, main }) => ({ root, current, main })),
@@ -2790,7 +2978,13 @@ describe("real Rust fetch and fast-forward contract", () => {
     );
     await setTimeout(200);
     const read = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.repository })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.repository,
+        })
+      ).json(),
     ).data;
     const readFinishedAt = performance.now();
     const fetched = await fetching;
@@ -2806,7 +3000,13 @@ describe("real Rust fetch and fast-forward contract", () => {
 describe("real Rust read deadlines", () => {
   it("returns timedOut for a commit read that hangs and still reads other commits", async () => {
     const snapshot = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.repository })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.repository,
+        })
+      ).json(),
     ).data;
     const [slow, other] = snapshot.commits;
     if (!slow || !other) throw new Error("The fixture needs two commits");
@@ -2865,7 +3065,13 @@ describe("real Rust read deadlines", () => {
 
   it("stops a hung read's Git when the bridge gets Ctrl-C", async () => {
     const snapshot = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.repository })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.repository,
+        })
+      ).json(),
     ).data;
     const slow = snapshot.commits[2];
     if (!slow) throw new Error("The fixture needs three commits");
@@ -4211,7 +4417,13 @@ describe("real Rust host contract", () => {
 
   it("reads the pull requests of a snapshot's own remote", async () => {
     const snapshot = snapshotEnvelope.parse(
-      await (await post({ op: "snapshot", path: fixture.repository })).json(),
+      await (
+        await post({
+          op: "snapshot",
+          history: HISTORY_PAGE,
+          path: fixture.repository,
+        })
+      ).json(),
     ).data;
     const repository = snapshot.remotes.find(
       (remote) => remote.name === "github",

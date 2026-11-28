@@ -76,7 +76,7 @@ type RepositoryRequest =
   | { op: "replayReview"; path: RepositoryRoot; of: ReplayOf }
   | { op: "replayAbort"; path: RepositoryRoot; of: ReplayOf; head: Head }
   | { op: "rebaseAbort"; path: RepositoryRoot; of: RebaseOf; head: Head }
-  | { op: "snapshot"; path: string }
+  | { op: "snapshot"; path: string; history: number }
   | { op: "refs"; path: RepositoryRoot }
   | { op: "commitDetail"; path: string; comparison: Comparison }
   | { op: "lineStats"; path: RepositoryRoot; oids: Oid[] }

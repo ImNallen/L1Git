@@ -108,7 +108,7 @@ it("answers through the transport and records requests it cannot answer", async 
   const bridge = createBridge();
   const post = (body: unknown) =>
     bridge.fetch("/api/run", { method: "POST", body: JSON.stringify(body) });
-  const answer = await post({ op: "snapshot", path: PIN });
+  const answer = await post({ op: "snapshot", path: PIN, history: 1000 });
   expect(await answer.json()).toMatchObject({ ok: true, op: "snapshot" });
   await expect(post({ op: "blame", path: PIN })).rejects.toThrow(
     "no answer for blame",
@@ -131,12 +131,14 @@ it("answers through the transport and records requests it cannot answer", async 
     kind: "timedOut",
     message: "Too slow.",
   });
-  expect(await (await post({ op: "snapshot", path: PIN })).json()).toEqual({
+  expect(
+    await (await post({ op: "snapshot", path: PIN, history: 1000 })).json(),
+  ).toEqual({
     ok: false,
     error: { kind: "timedOut", message: "Too slow." },
   });
   restore();
   expect(
-    await (await post({ op: "snapshot", path: PIN })).json(),
+    await (await post({ op: "snapshot", path: PIN, history: 1000 })).json(),
   ).toMatchObject({ ok: true });
 });

@@ -13,7 +13,7 @@ use std::{
     thread,
 };
 
-pub const HISTORY_LIMIT: usize = 50_000;
+pub const HISTORY_PAGE: usize = 1_000;
 pub(crate) const PATCH_LIMIT: usize = 1024 * 1024;
 pub const LINE_STATS_LIMIT: usize = 500;
 pub(crate) const COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%s%x00%an%x00%ae%x00%at";
@@ -512,11 +512,21 @@ fn submodules(root: &Path, deadline: Deadline) -> Result<Vec<Submodule>, Reposit
 }
 
 pub fn snapshot(path: &str) -> Result<RepositorySnapshot, RepositoryError> {
-    snapshot_within(path, Deadline::of(LocalRead::Snapshot))
+    snapshot_with_history(path, HISTORY_PAGE)
+}
+
+/// Loads the newest `history` commits in topological order, so a larger
+/// `history` extends the same list.
+pub fn snapshot_with_history(
+    path: &str,
+    history: usize,
+) -> Result<RepositorySnapshot, RepositoryError> {
+    snapshot_within(path, history, Deadline::of(LocalRead::Snapshot))
 }
 
 pub(crate) fn snapshot_within(
     path: &str,
+    history: usize,
     deadline: Deadline,
 ) -> Result<RepositorySnapshot, RepositoryError> {
     let root = root(path, deadline)?;
@@ -533,7 +543,7 @@ pub(crate) fn snapshot_within(
         remotes,
     ) = read_refs(&root, deadline)?;
     let worktrees = worktrees(&root, deadline)?;
-    let limit = format!("--max-count={}", HISTORY_LIMIT + 1);
+    let limit = format!("--max-count={}", history.saturating_add(1));
     let mut args = vec![
         "log",
         "--topo-order",
@@ -557,8 +567,8 @@ pub(crate) fn snapshot_within(
     );
     args.push("--");
     let mut commits = parse_commits(&git::read(&root, &args, deadline)?)?;
-    let history_truncated = commits.len() > HISTORY_LIMIT;
-    commits.truncate(HISTORY_LIMIT);
+    let history_truncated = commits.len() > history;
+    commits.truncate(history);
     // A partial clone lacks the blobs to diff, so it shows no squash merges.
     let squashes = squashes(&root, &commits, deadline).unwrap_or_default();
     Ok(RepositorySnapshot {
