@@ -20,7 +20,7 @@
     "icon:macos": "node scripts/generate-macos-icon.mjs",
     "format": "prettier --write src scripts package.json tsconfig.json vite.config.ts eslint.config.js src-tauri/*.json src-tauri/capabilities/*.json",
     "format:check": "prettier --check src scripts package.json tsconfig.json vite.config.ts eslint.config.js src-tauri/*.json src-tauri/capabilities/*.json",
-    "test:release": "node --test scripts/release-plan.test.mjs scripts/release-assets.test.mjs scripts/updater-manifest.test.mjs",
+    "test:release": "node --test scripts/release-plan.test.mjs scripts/release-assets.test.mjs scripts/updater-manifest.test.mjs scripts/workflow-pins.test.mjs",
     "fixture:merge": "node scripts/create-merge-fixture.mjs"
   },
   "dependencies": {

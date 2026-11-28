@@ -455,7 +455,7 @@ test("successful build artifacts restore their original bytes and metadata", asy
   );
 });
 
-test("missing successful build artifacts block rebuild while failed builds may retry", async () => {
+test("missing successfully signed artifacts block re-signing while failed signing may retry", async () => {
   const env = {
     GITHUB_REPOSITORY: "ImNallen/L1Git",
     GITHUB_RUN_ID: "100",
@@ -463,11 +463,11 @@ test("missing successful build artifacts block rebuild while failed builds may r
   };
   const api = (conclusion) => async (endpoint) =>
     endpoint.includes("/jobs?")
-      ? [{ jobs: [{ name: "Build macos-universal", conclusion }] }]
+      ? [{ jobs: [{ name: "Sign macos-universal", conclusion }] }]
       : [{ artifacts: [] }];
   await assert.rejects(
     restoreArtifact("bundles-macos-universal", "unused", env, api("success")),
-    /Successful build artifact.*missing/,
+    /Successfully signed artifact.*missing/,
   );
   assert.equal(
     await restoreArtifact(

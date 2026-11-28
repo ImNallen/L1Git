@@ -1,6 +1,6 @@
 # Release L1 Git
 
-L1 Git publishes a universal macOS DMG, Linux x86_64 AppImage and deb, and a Windows x64 NSIS installer to [GitHub Releases](https://github.com/ImNallen/L1Git/releases). Install Git separately and keep it available on `PATH`. Packaged macOS apps, Linux AppImages, and Windows NSIS installations support signed in-app updates. Windows installers install for the current user and bootstrap WebView2 when needed. Windows updater signatures authenticate downloads. The workflow does not apply an Authenticode certificate to the installer or executable.
+L1 Git publishes a universal macOS DMG, Linux x86_64 AppImage and deb, and a Windows x64 NSIS installer to [GitHub Releases](https://github.com/ImNallen/L1Git/releases). Install Git separately and keep it available on `PATH`. Packaged macOS apps, Linux AppImages, and Windows NSIS installations support signed in-app updates. Windows installers install for the current user and bootstrap WebView2 when needed. Windows updater signatures authenticate downloads. When the Windows signing secrets are set, the installer, app executable and uninstaller are also Authenticode-signed with Azure Artifact Signing. Without them, Windows packages ship unsigned and the run logs a warning.
 
 ## Publish a nightly
 
@@ -45,7 +45,7 @@ The tagged commit must pass full CI. Its version must exceed the latest publishe
 
 ## Configure signing
 
-Real publication requires all seven repository secrets. Missing inputs stop the plan job before builds start. The preflight checks presence only.
+Real publication requires the first seven repository secrets. The six Windows secrets are optional, but set all of them or none. Missing or partial inputs stop the plan job before builds start. The preflight checks presence only.
 
 | Secret                               | Value to provide                                                                 |
 | ------------------------------------ | -------------------------------------------------------------------------------- |
@@ -56,10 +56,20 @@ Real publication requires all seven repository secrets. Missing inputs stop the 
 | `APPLE_ID`                           | Apple ID authorized to notarize.                                                 |
 | `APPLE_PASSWORD`                     | App-specific password for that Apple ID.                                         |
 | `APPLE_TEAM_ID`                      | Developer team ID associated with the certificate.                               |
+| `AZURE_TENANT_ID`                    | Microsoft Entra tenant ID of the app registration that signs.                    |
+| `AZURE_CLIENT_ID`                    | Application (client) ID of that app registration.                                |
+| `AZURE_CLIENT_SECRET`                | Client secret value of that app registration.                                    |
+| `ARTIFACT_SIGNING_ENDPOINT`          | Regional Artifact Signing endpoint, such as `https://weu.codesigning.azure.net`. |
+| `ARTIFACT_SIGNING_ACCOUNT`           | Artifact Signing account name.                                                   |
+| `ARTIFACT_SIGNING_PROFILE`           | Public trust certificate profile name in that account.                           |
 
 Set them through the repository's Actions secret settings. The dedicated updater public key is `scripts/updater-public-key.txt`. Keep an offline backup of the private key and password. This implementation never reads the maintainer's private-key files.
 
-Repository writers are trusted release maintainers. A stable tag can select an off-main commit, whose build scripts run with the signing secrets. Repository-level Actions secrets do not isolate those keys from writers who can change workflows. Before granting write or tag-creation access to less-trusted collaborators, move signing secrets into a protected environment and restrict release workflows and source commits to the approved branch policy.
+The updater key never reaches a job that runs application code. Build jobs compile with no signing secrets, then bundle with a placeholder updater key generated in the job. Each `Sign <target>` job runs on a fresh runner, checks out only the workflow revision's `scripts` folder, installs no project dependencies, and downloads the Tauri CLI 2.12.2 release binary, which it checks against a pinned SHA-256. It replaces every placeholder signature using `signer sign --app-version`, which writes the same signature format as `tauri build`, then stages the bundles again. Verification rejects any bundle that still carries a placeholder signature.
+
+Platform code signing must happen during bundling, because Tauri signs the inner binaries before it packages them. The Apple secrets therefore reach only the macOS bundling step, and the Windows Artifact Signing secrets reach only the Windows bundling step. Compilation, `beforeBuildCommand`, and every npm and Cargo build script run in an earlier step that holds no secrets. An earlier step can still tamper with the runner, so this keeps secrets out of ordinary build-script environments but does not stop a deliberately malicious dependency. Those identities can be revoked. The updater key cannot be replaced without breaking updates for existing installs.
+
+Repository writers are trusted release maintainers. A stable tag can select an off-main commit, whose bundling step runs with the platform signing secrets. Repository-level Actions secrets do not isolate those keys from writers who can change workflows. Before granting write or tag-creation access to less-trusted collaborators, move signing secrets into a protected environment and restrict release workflows and source commits to the approved branch policy.
 
 The release-only config enables `bundle.createUpdaterArtifacts` and supplies `plugins.updater.pubkey`. The native updater requires a valid signature that binds the downloaded bytes to the announced version. The desktop crate declares the workspace `serde_json` dependency because Tauri generates references to it when embedding plugin configuration.
 
@@ -67,9 +77,9 @@ For macOS publication, the temporary config sets `bundle.macOS.signingIdentity` 
 
 ## Validate release changes in a pull request
 
-Changes to the release workflow, CI, scripts, package inputs, Tauri sources, or this guide run packaging for all three platforms. PR jobs have read permissions, skip every repository-secret step, and never publish. macOS packages use ad hoc signing. The plan job generates a disposable updater key with the pinned Tauri CLI. Its `dry-run-signing` artifact is intentionally public test material, shared by all builds and the verifier. It is never trusted for publication and is retained only to recover this run. A full rerun restores that key instead of generating a different one.
+Changes to the release workflow, CI, scripts, package inputs, Tauri sources, or this guide run packaging for all three platforms. PR jobs have read permissions, skip every repository-secret step, and never publish. macOS packages use ad hoc signing. The plan job generates a disposable updater key with the pinned Tauri CLI. Its `dry-run-signing` artifact is intentionally public test material, shared by all builds, sign jobs, and the verifier. Sign jobs replace the builds' placeholder signatures with this key, so PRs run the same signing path as publication. It is never trusted for publication and is retained only to recover this run. A full rerun restores that key instead of generating a different one.
 
-Download the `bundles-macos-universal`, `bundles-linux-x86_64`, and `bundles-windows-x86_64` workflow artifacts. The read-only verification job requires the DMG, app archive, AppImage, deb, Windows installer, and all three updater signatures. It also checks release metadata, sizes, and SHA-256 hashes. The app archive, AppImage, and Windows installer signatures must cryptographically bind both their bytes and the planned application version. The generated `latest.json` and checksum manifest are workflow artifacts. On publication, `release-manifest.json` is also a release download with source, version, workflow revision, run identity, promotion source, and hashes.
+Download the `bundles-macos-universal`, `bundles-linux-x86_64`, and `bundles-windows-x86_64` workflow artifacts. The `unsigned-*` artifacts hold the same bundles with placeholder updater signatures. The read-only verification job requires the DMG, app archive, AppImage, deb, Windows installer, and all three updater signatures. It also checks release metadata, sizes, and SHA-256 hashes. The app archive, AppImage, and Windows installer signatures must cryptographically bind both their bytes and the planned application version. The generated `latest.json` and checksum manifest are workflow artifacts. On publication, `release-manifest.json` is also a release download with source, version, workflow revision, run identity, promotion source, and hashes.
 
 The macOS check inspects both the DMG and updater app archive. It requires arm64 and x86_64 executable slices, the planned app version, and identical app metadata and executable inside the mounted DMG. Linux checks deb version and architecture, extracts both packages, checks their ELF architecture, and starts each under Xvfb for 15 seconds. A successful smoke check means the process stays running without known loader or panic errors. It does not exercise every Git operation or prove behavior on every Linux distribution.
 
@@ -102,9 +112,9 @@ Feed replacement removes the old mutable asset, uploads the new one, and downloa
 
 ## Resume an interrupted run
 
-Use **Re-run failed jobs** on the original Actions run. Successful plan and build jobs retain their outputs and immutable artifacts. The publisher resumes its exact draft, verifies existing assets byte for byte, uploads only missing assets, and publishes after the complete set verifies. It accepts an already-published matching release, including when the previous runner lost the successful publish response. Conflicting tags, release identities, extra assets, or differing bytes fail without overwriting anything.
+Use **Re-run failed jobs** on the original Actions run. Successful plan, build, and sign jobs retain their outputs and immutable artifacts. The publisher resumes its exact draft, verifies existing assets byte for byte, uploads only missing assets, and publishes after the complete set verifies. It accepts an already-published matching release, including when the previous runner lost the successful publish response. Conflicting tags, release identities, extra assets, or differing bytes fail without overwriting anything.
 
-**Re-run all jobs** also works while the original artifacts remain available. The planner restores `release-plan/plan.json` before reading release history. It retains the original version and source even across UTC midnight or later publications. Build jobs restore existing `bundles-*` artifacts and skip rebuilding them. Missing artifacts for previously successful build jobs stop recovery. A missing disposable signing-key artifact also stops a PR rerun. Failed builds that never produced an artifact can run again. The final verifier rechecks every restored bundle.
+**Re-run all jobs** also works while the original artifacts remain available. The planner restores `release-plan/plan.json` before reading release history. It retains the original version and source even across UTC midnight or later publications. Build and sign jobs restore existing `bundles-*` artifacts and skip rebuilding and re-signing them. A missing `bundles-*` artifact for a previously successful sign job stops recovery. A missing disposable signing-key artifact also stops a PR rerun. Failed builds and sign jobs that never produced a `bundles-*` artifact can run again. A rebuild replaces its `unsigned-*` artifact, which is never published. The final verifier rechecks every restored bundle.
 
 Artifacts have 30-day retention. If a plan, successful build, or disposable signing-key artifact expires or is deleted, this run cannot recover safely. Start a new dispatch after inspecting the existing release and tag. A new dispatch is a new plan, not a retry. A draft with different signed bytes cannot be repaired by overwriting its assets through this workflow. Resolve that draft manually before starting another attempt for the same stable version. Published releases remain immutable. An older stable draft cannot publish after a newer stable version ships. Verifying an older matching published release remains a successful retry.
 
@@ -114,4 +124,4 @@ All non-PR release runs share a workflow-level concurrency group before planning
 actionlint -ignore 'unexpected key "queue" for "concurrency"' .github/workflows/ci.yml .github/workflows/release.yml
 ```
 
-Build jobs only upload workflow artifacts. The sole publisher has `contents: write` and runs after CI, all builds, and read-only completeness verification. No deployment or version-bump commits are produced. Versioned release assets are immutable. Only the rolling nightly feed asset is replaced.
+Every action is pinned to a full commit SHA, with its release tag in a comment. Each job declares its own token permissions. Build and sign jobs only upload workflow artifacts. The sole publisher has `contents: write` and runs after CI, all builds, and read-only completeness verification. No deployment or version-bump commits are produced. Versioned release assets are immutable. Only the rolling nightly feed asset is replaced.
