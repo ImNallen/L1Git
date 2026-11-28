@@ -18,9 +18,15 @@ pub struct ClientId(String);
 
 impl ClientId {
     /// `L1GIT_GITHUB_CLIENT_ID` when this crate was built, so the app and the
-    /// bridge agree. Unset or empty: `None`, which hides browser sign-in.
+    /// bridge agree. Unset or blank: `None`, which hides browser sign-in.
     pub fn compiled() -> Option<ClientId> {
-        option_env!("L1GIT_GITHUB_CLIENT_ID")
+        ClientId::from_build(option_env!("L1GIT_GITHUB_CLIENT_ID"))
+    }
+
+    /// A release workflow passes an empty value when it has no client ID, and
+    /// a pasted one can carry stray whitespace.
+    fn from_build(raw: Option<&str>) -> Option<ClientId> {
+        raw.map(str::trim)
             .filter(|id| !id.is_empty())
             .map(ClientId::new)
     }
@@ -389,6 +395,18 @@ mod tests {
             step(session(now), PollAnswer::Token(token), expired),
             Step::Finished(token) if token.expose() == "gho_device"
         ));
+    }
+
+    #[test]
+    fn a_blank_build_value_means_no_client_id() {
+        let read = |raw| ClientId::from_build(raw).map(|id| id.0);
+        assert_eq!(read(None), None);
+        assert_eq!(read(Some("")), None);
+        assert_eq!(read(Some("  \n")), None);
+        assert_eq!(
+            read(Some(" Ov23liFAKEFAKEFAKE00 ")).as_deref(),
+            Some("Ov23liFAKEFAKEFAKE00")
+        );
     }
 
     #[test]
