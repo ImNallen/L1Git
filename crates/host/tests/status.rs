@@ -6,12 +6,12 @@ mod support;
 use std::fs;
 use std::path::Path;
 
-use l1_git_host::{Endpoints, GhChoice, Host, HostConfig, Request, VaultChoice, run};
+use l1_git_host::{Endpoints, GhChoice, HostConfig, Hosts, Request, VaultChoice, run};
 use serde_json::{Value, json};
 use support::FakeGh;
 
-fn host(dir: &Path, gh: GhChoice) -> Host {
-    Host::new(HostConfig {
+fn host(dir: &Path, gh: GhChoice) -> Hosts {
+    Hosts::new(HostConfig {
         dir: dir.to_owned(),
         vault: VaultChoice::Memory,
         gh,
@@ -20,7 +20,7 @@ fn host(dir: &Path, gh: GhChoice) -> Host {
     })
 }
 
-fn send(host: &Host, request: Value) -> Result<Value, Value> {
+fn send(host: &Hosts, request: Value) -> Result<Value, Value> {
     let request: Request = serde_json::from_value(request).unwrap();
     match run(host, request) {
         Ok(response) => Ok(serde_json::to_value(response).unwrap()),
@@ -43,7 +43,7 @@ fn status_reads_the_saved_connection_and_runs_nothing() {
     )
     .unwrap();
     assert_eq!(
-        status["status"]["github"],
+        status["status"]["hosts"][0]["github"],
         json!({"kind": "connected", "login": "octo", "api": "http://127.0.0.1:9/", "method": "gh", "access": "private", "connectedAt": 1})
     );
     assert!(gh.calls().is_empty(), "status ran gh");
@@ -61,7 +61,7 @@ fn unreadable_file_reports_ended_unreadable() {
         fs::write(dir.path().join("host.json"), contents).unwrap();
         let status = send(&host(dir.path(), GhChoice::Search), json!({"op": "status"})).unwrap();
         assert_eq!(
-            status["status"]["github"],
+            status["status"]["hosts"][0]["github"],
             json!({"kind": "notConnected", "ended": {"login": null, "reason": "unreadable"}}),
             "{contents}"
         );
@@ -73,7 +73,7 @@ fn probe_reports_every_gh_state() {
     let dir = tempfile::tempdir().unwrap();
     let gh = FakeGh::new("signed-in");
     let host = host(dir.path(), GhChoice::At(gh.path()));
-    let probe = send(&host, json!({"op": "probeGh"})).unwrap();
+    let probe = send(&host, json!({"op": "probeGh", "host": "github.com"})).unwrap();
     assert_eq!(
         probe["data"],
         json!({"kind": "ready", "login": "octo", "access": "private", "path": gh.path().display().to_string()})
@@ -85,11 +85,11 @@ fn probe_reports_every_gh_state() {
         ("unknown-flag", "outdated"),
     ] {
         gh.replay(recording);
-        let probe = send(&host, json!({"op": "probeGh"})).unwrap();
+        let probe = send(&host, json!({"op": "probeGh", "host": "github.com"})).unwrap();
         assert_eq!(probe["data"]["kind"], kind, "{recording}");
     }
     let missing = self::host(dir.path(), GhChoice::At(dir.path().join("no-gh")));
-    let probe = send(&missing, json!({"op": "probeGh"})).unwrap();
+    let probe = send(&missing, json!({"op": "probeGh", "host": "github.com"})).unwrap();
     assert_eq!(probe["data"], json!({"kind": "missing"}));
     assert!(
         gh.calls()
@@ -104,14 +104,18 @@ fn revision_holds_still_and_never_goes_backwards() {
     let dir = tempfile::tempdir().unwrap();
     let gh = FakeGh::new("signed-in");
     let first = host(dir.path(), GhChoice::At(gh.path()));
-    let revision = |host: &Host, op: &str| {
-        send(host, json!({"op": op})).unwrap()["status"]["revision"]
+    let revision = |host: &Hosts, request: Value| {
+        send(host, request).unwrap()["status"]["revision"]
             .as_u64()
             .unwrap()
     };
-    let before = revision(&first, "status");
-    assert_eq!(revision(&first, "probeGh"), before);
-    assert_eq!(revision(&first, "status"), before);
+    let status = || json!({"op": "status"});
+    let before = revision(&first, status());
+    assert_eq!(
+        revision(&first, json!({"op": "probeGh", "host": "github.com"})),
+        before
+    );
+    assert_eq!(revision(&first, status()), before);
     std::thread::sleep(std::time::Duration::from_millis(20));
-    assert!(revision(&host(dir.path(), GhChoice::At(gh.path())), "status") > before);
+    assert!(revision(&host(dir.path(), GhChoice::At(gh.path())), status()) > before);
 }

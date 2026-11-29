@@ -36,6 +36,7 @@ import { newLabel } from "../filesChanged";
 import { FilesChanged } from "../shell/lazyViews";
 import { FilesBoundary } from "./FilesBoundary";
 import { RefreshPullRequests } from "./RefreshPullRequests";
+import { repositoryTitle } from "../domain/repository";
 import type { FilesChangedState } from "../shell/useFilesChanged";
 import type {
   OpenedPullRequest,
@@ -238,15 +239,15 @@ export function PullRequestDetail({
     isShown,
     () => bar.current ?? tryButton.current ?? title.current,
   );
-  const url = pullRequestUrl(repository.github, number);
-  const { owner, repo } = repository.github;
+  const url = pullRequestUrl(repository, number);
   const notice = detailNotice(read, repository);
   const loading = pull === null && problem === null;
   const tabId = (of: PullRequestTab) => `${id}-${of}`;
   const panelId = (of: PullRequestTab) => `${id}-${of}-panel`;
+  const { web } = repository;
   const surroundings = useMemo(
-    () => ({ base: `https://github.com/${owner}/${repo}/`, theme, painted }),
-    [owner, repo, theme, painted],
+    () => ({ base: web, theme, painted }),
+    [web, theme, painted],
   );
   const show = (next: PullRequestTab) => {
     flushSync(() => onTab(next));
@@ -283,7 +284,10 @@ export function PullRequestDetail({
             Pull requests
           </button>
           <span className="pull-crumbs">
-            <span className="pull-crumb" title={`${owner}/${repo}`}>
+            <span
+              className="pull-crumb"
+              title={repositoryTitle(repository.github)}
+            >
               {repository.name}
             </span>
             <span className="pull-crumb here">#{number}</span>

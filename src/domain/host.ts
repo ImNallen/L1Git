@@ -14,8 +14,13 @@ import type { GitHubRepository, Oid } from "./repository";
 
 const accessSchema = z.enum(["private", "publicOnly", "perRepository"]);
 
-const hostStatusSchema = z.object({
-  revision: z.number().int().nonnegative(),
+const githubHostSchema = z.object({
+  /** The name remotes and requests use, such as `github.com`. */
+  host: z.string(),
+  /** Where its pages are, with a trailing slash. */
+  web: z.string(),
+  /** A GitHub Enterprise Server, which the user added and can remove. */
+  enterprise: z.boolean(),
   github: z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("notConnected"),
@@ -45,6 +50,13 @@ const hostStatusSchema = z.object({
       pollAfterMs: z.number().int().nonnegative(),
     })
     .nullable(),
+});
+
+/** github.com first, then each GitHub Enterprise Server in the order it was
+ * added. */
+const hostStatusSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  hosts: z.array(githubHostSchema),
 });
 
 const ghProbeSchema = z.discriminatedUnion("kind", [
@@ -100,6 +112,8 @@ export const hostErrorSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("deviceUnavailable"), ...failure }),
   z.object({ kind: z.literal("deviceExpired"), ...failure }),
   z.object({ kind: z.literal("deviceDenied"), ...failure }),
+  z.object({ kind: z.literal("invalidHost"), ...failure }),
+  z.object({ kind: z.literal("unknownHost"), ...failure }),
 ]);
 
 /** A write's answer, with what the pull request's drafts and writes hold
@@ -147,6 +161,8 @@ export type Opened = z.infer<typeof openedSchema>;
 
 export const hostResponseSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("status"), status: hostStatusSchema }),
+  z.object({ op: z.literal("addHost"), status: hostStatusSchema }),
+  z.object({ op: z.literal("removeHost"), status: hostStatusSchema }),
   z.object({
     op: z.literal("probeGh"),
     data: ghProbeSchema,
@@ -200,10 +216,19 @@ export const hostResponseSchema = z.discriminatedUnion("op", [
   }),
 ]);
 
+/** Sign-in steps, each for one GitHub in Hosts. */
 export type HostCommand =
-  | { op: "status" | "probeGh" | "disconnect" | "verify" | "deviceStart" }
-  | { op: "connectGh"; login: string }
-  | { op: "devicePoll" | "deviceCancel"; session: string };
+  | { op: "status" }
+  | {
+      op: "probeGh" | "disconnect" | "verify" | "deviceStart" | "removeHost";
+      host: string;
+    }
+  | { op: "connectGh"; host: string; login: string }
+  | { op: "devicePoll" | "deviceCancel"; host: string; session: string };
+
+/** Adds a GitHub Enterprise Server. `clientId` is its OAuth app's, which
+ * browser sign-in needs. */
+export type HostAdd = { op: "addHost"; url: string; clientId: string | null };
 
 /** A question about GitHub's data, so any number can wait at once. */
 export type HostRead =
@@ -265,6 +290,7 @@ export type HostOpenPull = {
 
 export type HostRequest =
   | HostCommand
+  | HostAdd
   | HostRead
   | HostDrafts
   | HostWrite
@@ -289,5 +315,29 @@ export type HostProblem =
   | z.infer<typeof hostErrorSchema>
   | { kind: "transport"; message: string; unsent?: true };
 export type HostStatus = z.infer<typeof hostStatusSchema>;
+/** One GitHub and L1 Git's sign-in to it. */
+export type GitHubHost = z.infer<typeof githubHostSchema>;
+export const githubCom = "github.com";
+
+export const hostOf = (status: HostStatus | null, host: string) =>
+  status?.hosts.find((each) => each.host === host) ?? null;
+
+/** Who L1 Git is signed in as on `host`, or null. */
+export function loginOn(status: HostStatus | null, host: string) {
+  const github = hostOf(status, host)?.github;
+  return github?.kind === "connected" ? github.login : null;
+}
+
+export const hostNames = (status: HostStatus | null) =>
+  status?.hosts.map(({ host }) => host) ?? [];
+
+/** Where `repository`'s pages are on its GitHub, with a trailing slash. */
+export function repositoryWeb(
+  status: HostStatus | null,
+  { host, owner, repo }: GitHubRepository,
+) {
+  const web = hostOf(status, host)?.web;
+  return web === undefined ? null : `${web}${owner}/${repo}/`;
+}
 export type GhProbe = z.infer<typeof ghProbeSchema>;
 export type Access = z.infer<typeof accessSchema>;

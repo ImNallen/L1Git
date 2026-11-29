@@ -14,7 +14,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 use std::{env, fs, thread};
 
-use l1_git_host::{Endpoints, GhChoice, Host, HostConfig, VaultChoice};
+use l1_git_host::{Endpoints, GhChoice, HostConfig, Hosts, VaultChoice};
 use serde_json::{Value, json};
 use writing::{World, answered, ask, attempt, check_on, drafts_on, said, write_on};
 
@@ -22,13 +22,13 @@ const DIR: &str = "L1GIT_WRITES_TEST_DIR";
 const API: &str = "L1GIT_WRITES_TEST_API";
 const GH: &str = "L1GIT_WRITES_TEST_GH";
 
-fn send_again_on(host: &Host, attempt: &str) -> Value {
-    let request = json!({"op": "sendAgain", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "number": 12, "attempt": attempt});
+fn send_again_on(host: &Hosts, attempt: &str) -> Value {
+    let request = json!({"op": "sendAgain", "asLogin": "octo", "repository": {"host": "github.com", "owner": "octo", "repo": "app"}, "number": 12, "attempt": attempt});
     ask(host, request)["data"].clone()
 }
 
 /// What the second process does while the first one's write is at GitHub.
-fn elsewhere(host: &Host) -> Value {
+fn elsewhere(host: &Hosts) -> Value {
     let read = drafts_on(host, json!({"kind": "read"}));
     let attempt = read["sent"][0]["attempt"]
         .as_str()
@@ -50,14 +50,17 @@ fn the_other_process() {
     let (Some(dir), Ok(api), Some(gh)) = (env::var_os(DIR), env::var(API), env::var_os(GH)) else {
         return;
     };
-    let host = Host::new(HostConfig {
+    let host = Hosts::new(HostConfig {
         dir: PathBuf::from(dir),
         vault: VaultChoice::Memory,
         gh: GhChoice::At(PathBuf::from(gh)),
         github: Endpoints::loopback(&api).unwrap(),
         client_id: None,
     });
-    ask(&host, json!({"op": "connectGh", "login": "octo"}));
+    ask(
+        &host,
+        json!({"op": "connectGh", "host": "github.com", "login": "octo"}),
+    );
     let dir = PathBuf::from(env::var_os(DIR).unwrap());
     fs::write(dir.join("connected"), "").unwrap();
     while !dir.join("go").exists() {

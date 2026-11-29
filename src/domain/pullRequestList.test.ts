@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Read } from "../pullRequests";
 import type { OverviewView, RootState } from "../overview";
-import type { HostProblem } from "./host";
+import type { GitHubHost, HostProblem, HostStatus } from "./host";
+import { githubComHost } from "../test/fixtures";
 import { overviewSchema } from "./overview";
 import { pullRequestsSchema } from "./pullRequest";
 import type { PullRequests, PullRequestSummary } from "./pullRequest";
@@ -16,6 +17,7 @@ import {
   reviewPill,
   rowState,
   savedRepositories,
+  signedOutText,
   sortLabel,
   waiting,
   waitingText,
@@ -63,7 +65,8 @@ const repository = (name: string): ListedRepository => ({
   key: `octo/${name}`,
   name,
   root: rootSchema.parse(`/work/${name}`),
-  github: { owner: "octo", repo: name },
+  github: { host: "github.com", owner: "octo", repo: name },
+  web: `https://github.com/octo/${name}/`,
 });
 const app = repository("app");
 const site = repository("site");
@@ -114,26 +117,53 @@ it("keeps the fixture in the shape Rust answers", () => {
 
 describe("the saved repositories", () => {
   const root = (path: string) => rootSchema.parse(path);
-  const overview = (commonDir: string, github: string | null) => {
-    const [owner, repo] = github?.split("/") ?? [];
-    return {
+  /** `remotes` as `name host/owner/repo`. */
+  const overview = (commonDir: string, ...remotes: string[]) =>
+    ({
       commonDir: root(commonDir),
       overview: overviewSchema.parse({
         root: commonDir,
         commonDir,
         name: "app",
-        github: github === null ? null : { owner, repo },
+        remotes: remotes.map((remote) => {
+          const [name, place = ""] = remote.split(" ");
+          const [host, owner, repo] = place.split("/");
+          return {
+            name,
+            url: `https://${place}.git`,
+            github: { host, owner, repo },
+          };
+        }),
         branches: [],
         fetch: null,
       }),
-    } as OverviewView["repositories"][number];
-  };
+    }) as OverviewView["repositories"][number];
   const entry = (path: string) => ({
     root: root(path),
     name: path.split("/").at(-1)!,
   });
   const open = (path: string, commonDir: string): [RepositoryRoot, RootState] =>
     [root(path), { kind: "open", commonDir: root(commonDir) }] as const;
+  const signedIn = {
+    kind: "connected" as const,
+    login: "octo",
+    api: "https://api.github.com/",
+    method: "gh" as const,
+    access: "private" as const,
+    connectedAt: 1,
+  };
+  const server = (github: GitHubHost["github"]): GitHubHost => ({
+    host: "ghe.example.com",
+    web: "https://ghe.example.com/",
+    enterprise: true,
+    github,
+    deviceSignIn: false,
+    deviceCode: null,
+  });
+  const status = (...servers: GitHubHost[]): HostStatus => ({
+    revision: 1,
+    hosts: [githubComHost(signedIn), ...servers],
+  });
 
   it("lists each GitHub repository once, by the first saved entry's shown name", () => {
     const saved = savedRepositories(
@@ -161,11 +191,12 @@ describe("the saved repositories", () => {
           [root("/work/slow"), { kind: "opening" }],
         ]),
         repositories: [
-          overview("/home/app/.git", "octo/App"),
-          overview("/work/app/.git", "Octo/app"),
-          overview("/work/notes/.git", null),
+          overview("/home/app/.git", "origin github.com/octo/App"),
+          overview("/work/app/.git", "origin github.com/Octo/app"),
+          overview("/work/notes/.git"),
         ],
       },
+      status(),
     );
     expect(saved).toEqual({
       listed: [
@@ -173,12 +204,65 @@ describe("the saved repositories", () => {
           key: "octo/app",
           name: "app work",
           root: "/work/app",
-          github: { owner: "Octo", repo: "app" },
+          github: { host: "github.com", owner: "Octo", repo: "app" },
+          web: "https://github.com/Octo/app/",
         },
       ],
+      signedOut: [],
       elsewhere: 1,
       opening: true,
     });
+  });
+
+  it("opens pull requests on the remote a GitHub in Hosts has", () => {
+    const listed = (remotes: string[], hosts: HostStatus) =>
+      savedRepositories(
+        [entry("/work/app")],
+        {
+          roots: new Map([open("/work/app", "/work/app/.git")]),
+          repositories: [overview("/work/app/.git", ...remotes)],
+        },
+        hosts,
+      ).listed.map(({ key, web }) => [key, web]);
+    const fork = ["origin github.com/maja/app", "upstream gitlab.com/octo/app"];
+    expect(listed(fork, status())).toEqual([
+      ["maja/app", "https://github.com/maja/app/"],
+    ]);
+    const enterprise = [
+      "origin github.com/maja/app",
+      "upstream ghe.example.com/octo/app",
+    ];
+    expect(listed(enterprise, status()), "a server not in Hosts").toEqual([
+      ["maja/app", "https://github.com/maja/app/"],
+    ]);
+    expect(listed(enterprise, status(server(signedIn)))).toEqual([
+      ["ghe.example.com/octo/app", "https://ghe.example.com/octo/app/"],
+    ]);
+  });
+
+  it("counts the repositories on a GitHub L1 Git isn't signed in to", () => {
+    const saved = savedRepositories(
+      [entry("/work/app"), entry("/work/site")],
+      {
+        roots: new Map([
+          open("/work/app", "/work/app/.git"),
+          open("/work/site", "/work/site/.git"),
+        ]),
+        repositories: [
+          overview("/work/app/.git", "origin ghe.example.com/octo/app"),
+          overview("/work/site/.git", "origin github.com/octo/site"),
+        ],
+      },
+      status(server({ kind: "notConnected", ended: null })),
+    );
+    expect(saved.listed.map(({ key }) => key)).toEqual(["octo/site"]);
+    expect(saved.signedOut.map(({ key }) => key)).toEqual([
+      "ghe.example.com/octo/app",
+    ]);
+    expect(saved.elsewhere).toBe(0);
+    expect(signedOutText(1)).toBe(
+      "1 saved repository is on a GitHub L1 Git isn't signed in to.",
+    );
   });
 
   it("stands for the first saved clone that loaded", () => {
@@ -199,21 +283,24 @@ describe("the saved repositories", () => {
       {
         roots,
         repositories: [
-          overview("/home/app/.git", "octo/app"),
-          overview("/work/app/.git", "octo/app"),
+          overview("/home/app/.git", "origin github.com/octo/app"),
+          overview("/work/app/.git", "origin github.com/octo/app"),
         ],
       },
+      status(),
     );
     expect(listed.map((repository) => repository.root)).toEqual(["/work/app"]);
   });
 
-  it("has not opened a repository the overview does not know yet", () => {
-    expect(
-      savedRepositories([entry("/work/app")], {
-        roots: new Map(),
-        repositories: [],
-      }),
-    ).toEqual({ listed: [], elsewhere: 0, opening: true });
+  it("has not opened a repository the overview or Hosts does not know yet", () => {
+    const none = { roots: new Map(), repositories: [] };
+    expect(savedRepositories([entry("/work/app")], none, status())).toEqual({
+      listed: [],
+      signedOut: [],
+      elsewhere: 0,
+      opening: true,
+    });
+    expect(savedRepositories([], none, null).opening).toBe(true);
   });
 
   it("says how many are not on GitHub", () => {
@@ -222,10 +309,11 @@ describe("the saved repositories", () => {
   });
 });
 
-it("links a row to its pull request", () => {
-  expect(pullRequestUrl(app.github, 12)).toBe(
-    "https://github.com/octo/app/pull/12",
-  );
+it("links a row to its pull request on its GitHub", () => {
+  expect(pullRequestUrl(app, 12)).toBe("https://github.com/octo/app/pull/12");
+  expect(
+    pullRequestUrl({ web: "https://ghe.example.com:8443/octo/app/" }, 12),
+  ).toBe("https://ghe.example.com:8443/octo/app/pull/12");
 });
 
 describe("the state icon", () => {

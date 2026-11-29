@@ -1,11 +1,11 @@
-use l1_git_host::{Host, HostError, Request, Response};
+use l1_git_host::{HostError, Hosts, Request, Response};
 use std::sync::Arc;
 
 /// Runs in the blocking pool, because `run` uses a blocking HTTP client that
 /// panics when it sends from an async thread.
 #[tauri::command]
 pub async fn host_run(
-    host: tauri::State<'_, Arc<Host>>,
+    host: tauri::State<'_, Arc<Hosts>>,
     request: Request,
 ) -> Result<Response, HostError> {
     let owned = Arc::clone(&host);
@@ -25,7 +25,7 @@ mod tests {
     };
     use tauri::webview::InvokeRequest;
 
-    fn app(host: Arc<Host>) -> tauri::App<MockRuntime> {
+    fn app(host: Arc<Hosts>) -> tauri::App<MockRuntime> {
         mock_builder()
             .manage(host)
             .invoke_handler(tauri::generate_handler![host_run])
@@ -58,8 +58,8 @@ mod tests {
         .map(|body| body.deserialize().unwrap())
     }
 
-    fn memory_host(dir: PathBuf, gh: GhChoice) -> Arc<Host> {
-        Arc::new(Host::new(HostConfig {
+    fn memory_host(dir: PathBuf, gh: GhChoice) -> Arc<Hosts> {
+        Arc::new(Hosts::new(HostConfig {
             dir,
             vault: VaultChoice::Memory,
             gh,
@@ -75,7 +75,7 @@ mod tests {
         let reply = invoke(&app, json!({ "op": "status" })).unwrap();
         assert_eq!(reply["op"], "status");
         assert_eq!(
-            reply["status"]["github"],
+            reply["status"]["hosts"][0]["github"],
             json!({ "kind": "notConnected", "ended": null })
         );
     }
@@ -108,7 +108,10 @@ mod tests {
     fn host_run_calls_github_from_the_blocking_pool() {
         let dir = tempfile::tempdir().unwrap();
         let app = app(memory_host(dir.path().into(), fake_gh(dir.path())));
-        let reply = invoke(&app, json!({ "op": "connectGh", "login": "octo" }));
+        let reply = invoke(
+            &app,
+            json!({ "op": "connectGh", "host": "github.com", "login": "octo" }),
+        );
         assert!(reached_github(reply.clone()), "{reply:?}");
     }
 
@@ -117,8 +120,10 @@ mod tests {
     fn a_host_that_called_github_drops_on_an_async_thread() {
         let dir = tempfile::tempdir().unwrap();
         let host = memory_host(dir.path().into(), fake_gh(dir.path()));
-        let request =
-            serde_json::from_value(json!({ "op": "connectGh", "login": "octo" })).unwrap();
+        let request = serde_json::from_value(
+            json!({ "op": "connectGh", "host": "github.com", "login": "octo" }),
+        )
+        .unwrap();
         let reply = l1_git_host::run(&host, request)
             .map(|response| serde_json::to_value(response).unwrap())
             .map_err(|error| serde_json::to_value(error).unwrap());

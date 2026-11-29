@@ -71,17 +71,23 @@ pub struct Worktree {
     pub main: bool,
 }
 
+/// A repository by its place on a forge: `host` is the lowercase hostname,
+/// without a port, and `owner/repo` its path there. Which hosts are GitHub is
+/// the webview's to say.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GitHubRepository {
+    pub host: String,
     pub owner: String,
     pub repo: String,
 }
 
 impl GitHubRepository {
-    /// GitHub ignores the case of both names.
+    /// GitHub ignores the case of every name.
     pub(crate) fn is(&self, other: &Self) -> bool {
-        self.owner.eq_ignore_ascii_case(&other.owner) && self.repo.eq_ignore_ascii_case(&other.repo)
+        self.host.eq_ignore_ascii_case(&other.host)
+            && self.owner.eq_ignore_ascii_case(&other.owner)
+            && self.repo.eq_ignore_ascii_case(&other.repo)
     }
 }
 
@@ -891,8 +897,9 @@ pub struct RepositoryOverview {
     pub root: String,
     pub common_dir: String,
     pub name: String,
-    /// The repository on GitHub that its pull requests are opened in.
-    pub github: Option<GitHubRepository>,
+    /// Which of these is the repository its pull requests open in depends on
+    /// the GitHubs the user signs in to, so the webview picks.
+    pub remotes: Vec<Remote>,
     /// Every local branch, sorted by ref name.
     pub branches: Vec<BranchStatus>,
     /// Present only when this call fetched or joined a fetch.

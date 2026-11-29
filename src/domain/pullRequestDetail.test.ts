@@ -1,3 +1,4 @@
+import { githubComHost } from "../test/fixtures";
 import { describe, expect, it } from "vitest";
 import type { HostProblem } from "./host";
 import type { PullRequest, ReviewThread, TimelineEvent } from "./pullRequest";
@@ -48,7 +49,7 @@ function pull(fields: Partial<PullRequest> = {}): PullRequest {
     head: {
       branch: "feat/replay",
       oid: oid("1"),
-      repository: { owner: "octo", repo: "app" },
+      repository: { host: "github.com", owner: "octo", repo: "app" },
       crossRepository: false,
       maintainerCanModify: false,
       ref: { id: "REF_1", othersOpen: 0, viewerCanDelete: true },
@@ -134,14 +135,10 @@ describe("the notice", () => {
     key: "octo/app",
     name: "app",
     root: rootSchema.parse("/work/app"),
-    github: { owner: "octo", repo: "app" },
+    github: { host: "github.com", owner: "octo", repo: "app" },
+    web: "https://github.com/octo/app/",
   };
-  const status = {
-    revision: 1,
-    github: { kind: "notConnected" as const, ended: null },
-    deviceSignIn: false,
-    deviceCode: null,
-  };
+  const status = { revision: 1, hosts: [githubComHost()] };
   const failure = { message: "It failed.", status };
   const url = "https://github.com/orgs/octo/sso";
   const notice = (problem: HostProblem | null, value: PullRequest | null) =>

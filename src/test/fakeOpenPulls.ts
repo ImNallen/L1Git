@@ -1,4 +1,5 @@
 import type { HostOpenPull, OpenPullContext, Opened } from "../domain/host";
+import { repositoryTitle } from "../domain/repository";
 import type { GitHubRepository } from "../domain/repository";
 
 /** What the next opening answers. With none left, GitHub opens it, or
@@ -20,7 +21,7 @@ type Host = {
   ids: Map<string, string>;
 };
 
-const named = ({ owner, repo }: GitHubRepository) => `${owner}/${repo}`;
+const named = (repository: GitHubRepository) => repositoryTitle(repository);
 
 export const repositoryIdOf = (repository: GitHubRepository) =>
   `R_${repository.repo}`;

@@ -5,6 +5,7 @@ import type {
   RebaseProgress,
   ReplayProgress,
 } from "../domain/merge";
+import type { GitHubHost, HostStatus } from "../domain/host";
 import { overviewSchema } from "../domain/overview";
 import type { RepositoryOverview } from "../domain/overview";
 import { pushAvailabilitySchema } from "../domain/push";
@@ -31,6 +32,38 @@ import type {
   UndoHistory,
   WorktreeStatus,
 } from "../domain/repository";
+
+/** github.com as Hosts lists it, signed in as `github`. */
+export const githubComHost = (
+  github: GitHubHost["github"] = { kind: "notConnected", ended: null },
+  more: Partial<GitHubHost> = {},
+): GitHubHost => ({
+  host: "github.com",
+  web: "https://github.com/",
+  enterprise: false,
+  github,
+  deviceSignIn: false,
+  deviceCode: null,
+  ...more,
+});
+
+/** `status` with github.com signed in as `github`, one revision on. */
+export const withGitHubCom = (
+  status: HostStatus,
+  github: GitHubHost["github"],
+): HostStatus => ({
+  revision: status.revision + 1,
+  hosts: status.hosts.map((each) =>
+    each.host === "github.com" ? { ...each, github } : each,
+  ),
+});
+
+/** A remote on github.com, as a snapshot or an overview lists it. */
+export const onGitHub = (owner: string, repo: string, name = "origin") => ({
+  name,
+  url: `https://github.com/${owner}/${repo}.git`,
+  github: { host: "github.com", owner, repo },
+});
 
 export const PIN = "/fixture/pin" as RepositoryRoot;
 export const PIN_FEATURE = "/fixture/pin-feature" as RepositoryRoot;
@@ -274,7 +307,7 @@ export function pinOverview(): RepositoryOverview {
     root: PIN,
     commonDir: "/fixture/pin/.git",
     name: "pin",
-    github: null,
+    remotes: [],
     branches: [
       {
         reference: "refs/heads/main",
@@ -312,7 +345,7 @@ export function otherOverview(): RepositoryOverview {
     root: OTHER,
     commonDir: "/fixture/other/.git",
     name: "other",
-    github: null,
+    remotes: [],
     branches: [
       {
         reference: "refs/heads/trunk",
@@ -366,7 +399,7 @@ export function addEmptyRepository(
       root,
       commonDir: `${root}/.git`,
       name,
-      github: null,
+      remotes: [],
       branches: [],
       fetch: null,
     }),

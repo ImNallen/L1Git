@@ -28,6 +28,7 @@ import {
   readyAdvances,
 } from "./domain/overview";
 import type { RepositoryOverview } from "./domain/overview";
+import { pullRepository } from "./domain/openPull";
 import {
   appliedSchema,
   conflictFileSchema,
@@ -256,7 +257,7 @@ describe("real Rust transport contract", () => {
     ]);
     expect(
       snapshot.remotes.find((remote) => remote.name === "github")?.github,
-    ).toEqual({ owner: "l1-family", repo: "l1-git" });
+    ).toEqual({ host: "github.com", owner: "l1-family", repo: "l1-git" });
     const remoteTip = snapshot.branches.find(
       (branch) =>
         branch.reference === "refs/remotes/origin/feat/remote-inspector",
@@ -1280,7 +1281,7 @@ describe("real Rust transport contract", () => {
           await post({
             op: "fetchCommits",
             path: work,
-            github: { owner: "Octo", repo },
+            github: { host: "github.com", owner: "Octo", repo },
             oids: [oid],
           })
         ).json(),
@@ -1368,7 +1369,7 @@ describe("real Rust transport contract", () => {
           await rejected({
             op: "fetchCommits",
             path: work,
-            github: { owner: "octo", repo: "app" },
+            github: { host: "github.com", owner: "octo", repo: "app" },
             oids,
           })
         ).status,
@@ -2451,7 +2452,10 @@ describe("real Rust writes, undo, and redo", () => {
     git(path, "config", "remote.origin.url", url);
     git(path, "config", `url.${fixture.repository}.insteadOf`, url);
     const oid = git(path, "rev-parse", "origin/feat/history").trim();
-    const pull = { github: { owner: "octo", repo: "app" }, number: 7 };
+    const pull = {
+      github: { host: "github.com", owner: "octo", repo: "app" },
+      number: 7,
+    };
     const head = {
       reference: "refs/heads/feat/history",
       oid,
@@ -2914,7 +2918,11 @@ describe("real Rust fetch and fast-forward contract", () => {
       { remote: "github", outcome: { kind: "skipped" } },
       { remote: "origin", outcome: { kind: "fetched" } },
     ]);
-    expect(fetched.github).toEqual({ owner: "l1-family", repo: "l1-git" });
+    expect(pullRepository(fetched.remotes, ["github.com"])).toEqual({
+      host: "github.com",
+      owner: "l1-family",
+      repo: "l1-git",
+    });
   });
 
   it("rejects other origins and unexpected fields on fetch and fast-forward", async () => {
@@ -4371,20 +4379,29 @@ describe("real Rust host contract", () => {
         .error;
 
     const fresh = ok(await send({ op: "status" }));
-    expect(fresh.status.github).toEqual({ kind: "notConnected", ended: null });
-    expect(ok(await send({ op: "probeGh" }))).toMatchObject({
-      op: "probeGh",
-      data: { kind: "ready", login: "octo", access: "private", path: gh },
+    expect(fresh.status.hosts[0]?.github).toEqual({
+      kind: "notConnected",
+      ended: null,
     });
+    expect(ok(await send({ op: "probeGh", host: "github.com" }))).toMatchObject(
+      {
+        op: "probeGh",
+        data: { kind: "ready", login: "octo", access: "private", path: gh },
+      },
+    );
 
-    const refused = failed(await send({ op: "connectGh", login: "hubot" }));
+    const refused = failed(
+      await send({ op: "connectGh", host: "github.com", login: "hubot" }),
+    );
     expect(refused).toMatchObject({
       kind: "ghSignedOut",
-      status: { github: { kind: "notConnected" } },
+      status: { hosts: [{ github: { kind: "notConnected" } }] },
     });
 
-    const connected = ok(await send({ op: "connectGh", login: "octo" }));
-    expect(connected.status.github).toMatchObject({
+    const connected = ok(
+      await send({ op: "connectGh", host: "github.com", login: "octo" }),
+    );
+    expect(connected.status.hosts[0]?.github).toMatchObject({
       kind: "connected",
       login: "octo",
       api,
@@ -4394,20 +4411,25 @@ describe("real Rust host contract", () => {
     expect(connected.status.revision).toBeGreaterThan(fresh.status.revision);
     expect(seen).toEqual([`/user Bearer ${token}`]);
     expect(ok(await send({ op: "status" })).status).toEqual(connected.status);
-    expect(ok(await send({ op: "verify" })).status.github).toEqual(
-      connected.status.github,
-    );
+    expect(
+      ok(await send({ op: "verify", host: "github.com" })).status.hosts[0]
+        ?.github,
+    ).toEqual(connected.status.hosts[0]?.github);
     expect(seen).toHaveLength(2);
 
-    const disconnected = ok(await send({ op: "disconnect" }));
-    expect(disconnected.status.github).toEqual({
+    const disconnected = ok(
+      await send({ op: "disconnect", host: "github.com" }),
+    );
+    expect(disconnected.status.hosts[0]?.github).toEqual({
       kind: "notConnected",
       ended: null,
     });
     expect(disconnected.status.revision).toBeGreaterThan(
       connected.status.revision,
     );
-    expect(failed(await send({ op: "verify" })).kind).toBe("notConnected");
+    expect(failed(await send({ op: "verify", host: "github.com" })).kind).toBe(
+      "notConnected",
+    );
 
     expect(replies.filter((reply) => reply.includes(token))).toEqual([]);
     expect(
@@ -4432,7 +4454,7 @@ describe("real Rust host contract", () => {
       hostResponseSchema
         .and(z.object({ ok: z.literal(true) }))
         .parse(await (await hostPost(body)).json());
-    await ask({ op: "connectGh", login: "octo" });
+    await ask({ op: "connectGh", host: "github.com", login: "octo" });
     seen.length = 0;
 
     const open = await ask({ op: "pullRequests", repository, list: "open" });
@@ -4535,7 +4557,7 @@ describe("real Rust host contract", () => {
       pending: { kind: "none" },
     });
     expect(seen).toEqual(Array(4).fill(`/graphql Bearer ${token}`));
-    await ask({ op: "disconnect" });
+    await ask({ op: "disconnect", host: "github.com" });
   });
 
   it("sends a write once as the account it names, keeps it in drafts.json until it ends, and reads how it ended", async () => {
@@ -4543,7 +4565,7 @@ describe("real Rust host contract", () => {
       const body: unknown = await (await hostPost(request)).json();
       return body;
     });
-    const repository = { owner: "octo", repo: "app" };
+    const repository = { host: "github.com", owner: "octo", repo: "app" };
     const write = (asLogin: string, attempt: string) =>
       client.write({
         asLogin,
@@ -4553,7 +4575,7 @@ describe("real Rust host contract", () => {
         write: { kind: "comment", pull: "PR_1" as never, body: "Thanks!" },
         drafts: [],
       });
-    await hostPost({ op: "connectGh", login: "octo" });
+    await hostPost({ op: "connectGh", host: "github.com", login: "octo" });
     mutations.length = 0;
     expect((await write("hubot", "a-1")).written).toMatchObject({
       kind: "notSent",
@@ -4566,7 +4588,7 @@ describe("real Rust host contract", () => {
     expect(mutations).toMatchObject([
       { variables: { input: { subjectId: "PR_1", body: "Thanks!" } } },
     ]);
-    await hostPost({ op: "disconnect" });
+    await hostPost({ op: "disconnect", host: "github.com" });
   });
 
   it("keeps review drafts beside host.json, signed out and without GitHub", async () => {
@@ -4584,7 +4606,7 @@ describe("real Rust host contract", () => {
       );
     const pull = {
       login: "octo",
-      repository: { owner: "octo", repo: "pin" },
+      repository: { host: "github.com", owner: "octo", repo: "pin" },
       number: 7,
     };
     const head = "a".repeat(40) as Oid;
@@ -4652,12 +4674,16 @@ describe("real Rust host contract", () => {
   it.skipIf(Boolean(process.env.L1GIT_GITHUB_CLIENT_ID))(
     "hides browser sign-in in a bridge built without a client ID",
     async () => {
-      const response = await hostPost({ op: "deviceStart" });
+      const response = await hostPost({
+        op: "deviceStart",
+        host: "github.com",
+      });
       const { error } = z
         .object({ ok: z.literal(false), error: hostErrorSchema })
         .parse(await response.json());
       expect(error.kind).toBe("deviceUnavailable");
-      expect(error.status).toMatchObject({
+      expect(error.status.hosts[0]).toMatchObject({
+        host: "github.com",
         deviceSignIn: false,
         deviceCode: null,
       });

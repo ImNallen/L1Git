@@ -128,11 +128,33 @@ const commitSchema = z.object({
 });
 /** `commit` carries the combined changes of the branch that ends at `tip`. */
 const squashSchema = z.object({ tip: oidSchema, commit: oidSchema });
-export const githubRepositorySchema = z.object({
+/** A repository by its name on one GitHub. A pull request's head names its
+ * fork without the host, which is always its base's. */
+export const repositoryNameSchema = z.object({
   owner: z.string(),
   repo: z.string(),
 });
+/** `host` is the lowercase hostname, without a port, as Hosts names it. */
+export const githubRepositorySchema = repositoryNameSchema.extend({
+  host: z.string(),
+});
 export type GitHubRepository = z.infer<typeof githubRepositorySchema>;
+
+/** `owner/repo`, after its host when that is not github.com. */
+export const repositoryTitle = ({ host, owner, repo }: GitHubRepository) =>
+  host === "github.com" ? `${owner}/${repo}` : `${host}/${owner}/${repo}`;
+
+/** Names one repository in keys and storage, ignoring case as GitHub does.
+ * github.com's stay `owner/repo`, as they were before other hosts. */
+export const repositoryKey = (github: GitHubRepository) =>
+  repositoryTitle(github).toLowerCase();
+
+/** A remote, and the repository its URL names on whatever host it is. */
+export const remoteSchema = z.object({
+  name: z.string(),
+  url: z.string(),
+  github: githubRepositorySchema.nullable(),
+});
 export const snapshotSchema = z.object({
   root: rootSchema,
   name: z.string(),
@@ -142,13 +164,7 @@ export const snapshotSchema = z.object({
   stashes: z.array(stashSchema),
   submodules: z.array(submoduleSchema),
   worktrees: z.array(worktreeSchema),
-  remotes: z.array(
-    z.object({
-      name: z.string(),
-      url: z.string(),
-      github: githubRepositorySchema.nullable(),
-    }),
-  ),
+  remotes: z.array(remoteSchema),
   commits: z.array(commitSchema),
   squashes: z.array(squashSchema),
   historyTruncated: z.boolean(),

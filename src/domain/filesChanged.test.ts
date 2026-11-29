@@ -21,12 +21,13 @@ import { oidSchema, rootSchema } from "./repository";
 import type { FilePatch } from "./repository";
 
 const oid = (digit: string) => oidSchema.parse(digit.repeat(40));
-const github = { owner: "nordic", repo: "l1-git" };
+const github = { host: "github.com", owner: "nordic", repo: "l1-git" };
 const repository = {
   key: "nordic/l1-git",
   name: "L1 Git",
   root: rootSchema.parse("/work/l1-git"),
   github,
+  web: "https://github.com/nordic/l1-git/",
 };
 
 function file(path: string, fields: Partial<RangeFile> = {}): RangeFile {

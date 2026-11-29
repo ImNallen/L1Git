@@ -15,7 +15,7 @@ const HEAD = "a".repeat(40) as Oid;
 const NEXT = "b".repeat(40) as Oid;
 const pull = {
   login: "octo",
-  repository: { owner: "octo", repo: "pin" },
+  repository: { host: "github.com", owner: "octo", repo: "pin" },
   number: 7,
 };
 const stored = "octo octo/pin#7";
@@ -53,7 +53,7 @@ const heldTexts = () =>
   (bridge.world.host.drafts.get(stored) ?? []).map(({ text }) => text);
 
 it("saves a burst of typing once, a moment later, while signed out", async () => {
-  expect(bridge.world.host.status.github.kind).toBe("notConnected");
+  expect(bridge.world.host.status.hosts[0]?.github.kind).toBe("notConnected");
   const drafts = window();
   for (const text of ["L", "Lo", "Looks good"])
     drafts.type(pull, conversation, HEAD, text);

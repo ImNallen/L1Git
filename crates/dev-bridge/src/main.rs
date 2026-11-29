@@ -1,5 +1,5 @@
 use l1_git_core::{Coordinator, Limits, run};
-use l1_git_host::{ClientId, Endpoints, GhChoice, Host, HostConfig, VaultChoice};
+use l1_git_host::{ClientId, Endpoints, GhChoice, HostConfig, Hosts, VaultChoice};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{env, io::Read, path::PathBuf, sync::Arc, thread, time::Duration};
@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Err(_) => coordinator,
     };
     let coordinator = Arc::new(coordinator);
-    let host = Arc::new(Host::new(host_config()?));
+    let host = Arc::new(Hosts::new(host_config()?));
     let server = Server::http((std::net::Ipv4Addr::LOCALHOST, port))?;
     eprintln!("L1 Git development bridge on http://127.0.0.1:{port}");
     for request in server.incoming_requests() {
@@ -61,7 +61,7 @@ fn host_config() -> Result<HostConfig, String> {
     })
 }
 
-fn handle(mut request: Request, origins: &[String], coordinator: &Coordinator, host: &Host) {
+fn handle(mut request: Request, origins: &[String], coordinator: &Coordinator, host: &Hosts) {
     let origin = header(&request, "Origin");
     let content_type = header(&request, "Content-Type");
     if request.method() != &Method::Post

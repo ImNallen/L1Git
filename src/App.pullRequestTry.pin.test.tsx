@@ -241,7 +241,7 @@ it("offers a kept branch again, and checks it out at its own tip", async () => {
 });
 
 it("says where pushes go for a fork, and when they go nowhere", async () => {
-  const maja = { owner: "maja", repo: "pin" };
+  const maja = { host: "github.com", owner: "maja", repo: "pin" };
   const fork = (number: number, maintainerCanModify: boolean) =>
     pull(number, {
       head: {

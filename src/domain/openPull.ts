@@ -6,25 +6,46 @@ import type {
   Oid,
   RepositorySnapshot,
 } from "./repository";
+import { repositoryKey } from "./repository";
 import { divergence } from "./overview";
 import type { BranchStatus } from "./overview";
 
-/** The remote that is `github`: `upstream`, then `origin`, then any other,
- * as the core picks the repository that pull requests open in. */
-export function remoteOf(
-  remotes: RepositorySnapshot["remotes"],
-  github: GitHubRepository,
-): string | null {
-  const same = (other: GitHubRepository | null) =>
-    other !== null &&
-    other.owner.toLowerCase() === github.owner.toLowerCase() &&
-    other.repo.toLowerCase() === github.repo.toLowerCase();
+type Remotes = RepositorySnapshot["remotes"];
+
+/** `upstream`, then `origin`, then the others in Git's order: a fork's pull
+ * requests open in its `upstream`, and a clone without one opens them in its
+ * `origin`. */
+function preferred(
+  remotes: Remotes,
+  takes: (github: GitHubRepository) => boolean,
+) {
   const rank = (name: string) =>
     name === "upstream" ? 0 : name === "origin" ? 1 : 2;
   return (
     remotes
-      .filter((remote) => same(remote.github))
-      .sort((a, b) => rank(a.name) - rank(b.name))[0]?.name ?? null
+      .filter((remote) => remote.github !== null && takes(remote.github))
+      .sort((a, b) => rank(a.name) - rank(b.name))[0] ?? null
+  );
+}
+
+/** The repository a clone's pull requests open in, among its remotes on a
+ * GitHub in Hosts. A remote on any other host is passed over, so a GitLab
+ * `upstream` never hides a github.com `origin`. */
+export function pullRepository(
+  remotes: Remotes,
+  hosts: readonly string[],
+): GitHubRepository | null {
+  return preferred(remotes, ({ host }) => hosts.includes(host))?.github ?? null;
+}
+
+/** The remote that is `github`, by the same preference. */
+export function remoteOf(
+  remotes: Remotes,
+  github: GitHubRepository,
+): string | null {
+  const key = repositoryKey(github);
+  return (
+    preferred(remotes, (other) => repositoryKey(other) === key)?.name ?? null
   );
 }
 
@@ -334,13 +355,15 @@ export type OpenOffer =
 export const SIGN_IN_FIRST: OpenOffer = {
   kind: "off",
   short: "Not signed in",
-  reason: "Sign in to GitHub in Settings › Hosts to open pull requests.",
+  reason:
+    "Sign in to this repository's GitHub in Settings › Hosts to open pull requests.",
 };
 
 export const NOT_ON_GITHUB: OpenOffer = {
   kind: "off",
   short: "Not on GitHub",
-  reason: "This repository has no remote on GitHub to open a pull request in.",
+  reason:
+    "This repository has no remote on a GitHub in Settings › Hosts to open a pull request in.",
 };
 
 /** How opening ended, in the words of the notification that says so. */

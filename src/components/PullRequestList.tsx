@@ -118,7 +118,7 @@ function PullRequestRow({ row, onOpen }: { row: Row; onOpen: Open }) {
   return (
     <a
       className={`pull-row ${state}`}
-      href={pullRequestUrl(repository.github, pull.number)}
+      href={pullRequestUrl(repository, pull.number)}
       target="_blank"
       rel="noreferrer"
       aria-label={rowName(repository, pull)}

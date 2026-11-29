@@ -7,14 +7,14 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use l1_git_host::{Endpoints, GhChoice, Host, HostConfig, Request, VaultChoice, run};
+use l1_git_host::{Endpoints, GhChoice, HostConfig, Hosts, Request, VaultChoice, run};
 use serde_json::{Value, json};
 use support::{FakeGh, FakeGitHub, Reply, Seen};
 
 struct World {
     _dir: tempfile::TempDir,
     github: FakeGitHub,
-    host: Host,
+    host: Hosts,
 }
 
 impl World {
@@ -24,7 +24,7 @@ impl World {
         gh.token("octo", "gho_octo");
         let github = FakeGitHub::start();
         github.answer("gho_octo", Reply::user("octo", 1, Some("repo")));
-        let host = Host::new(HostConfig {
+        let host = Hosts::new(HostConfig {
             dir: dir.path().to_owned(),
             vault: VaultChoice::Memory,
             gh: GhChoice::At(gh.path()),
@@ -37,7 +37,7 @@ impl World {
             host,
         };
         world
-            .send(json!({"op": "connectGh", "login": "octo"}))
+            .send(json!({"op": "connectGh", "host": "github.com", "login": "octo"}))
             .unwrap();
         world
     }
@@ -63,7 +63,7 @@ impl World {
     }
 
     fn pull(&self) -> Result<Value, Value> {
-        self.send(json!({"op": "pullRequest", "repository": {"owner": "octo", "repo": "app"}, "number": 12}))
+        self.send(json!({"op": "pullRequest", "repository": {"host": "github.com", "owner": "octo", "repo": "app"}, "number": 12}))
     }
 
     fn pulls(&self, answer: Value) -> Value {
@@ -78,7 +78,7 @@ impl World {
 }
 
 fn list(owner: &str, repo: &str, list: &str) -> Value {
-    json!({"op": "pullRequests", "repository": {"owner": owner, "repo": repo}, "list": list})
+    json!({"op": "pullRequests", "repository": {"host": "github.com", "owner": owner, "repo": repo}, "list": list})
 }
 
 fn row(number: u32) -> Value {
@@ -142,8 +142,13 @@ fn withheld(errors: Vec<Value>) -> Value {
     json!({"data": {"repository": null, "requested": {"nodes": []}}, "errors": errors})
 }
 
-const SSO: &str =
-    "https://github.com/orgs/octo-org/sso?authorization_request=A1B2C3&return_to=settings";
+/// On the fixture, which stands in for github.com's pages too.
+fn sso(world: &World) -> String {
+    format!(
+        "{}orgs/octo-org/sso?authorization_request=A1B2C3&return_to=settings",
+        world.github.url()
+    )
+}
 
 #[test]
 fn open_pull_requests_answer_in_l1_gits_words() {
@@ -151,7 +156,7 @@ fn open_pull_requests_answer_in_l1_gits_words() {
     world.github.graphql([Reply::recorded("open")]);
     let answer = world.open().unwrap();
     assert_eq!(answer["op"], "pullRequests");
-    assert_eq!(answer["status"]["github"]["login"], "octo");
+    assert_eq!(answer["status"]["hosts"][0]["github"]["login"], "octo");
     let label = |name: &str, color: &str| json!({"name": name, "color": color});
     assert_eq!(
         answer["data"],
@@ -324,7 +329,7 @@ fn one_unreadable_repository_leaves_the_connection_alone() {
     assert_eq!(error["kind"], "notFound");
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("octo/app"), "{message}");
-    assert_eq!(error["status"]["github"]["kind"], "connected");
+    assert_eq!(error["status"]["hosts"][0]["github"]["kind"], "connected");
 
     let unexplained = world.fails(Reply::graphql(withheld(Vec::new())));
     assert_eq!(unexplained["kind"], "notFound");
@@ -344,7 +349,8 @@ fn the_repositorys_own_error_explains_it() {
 fn single_sign_on_names_where_to_authorize() {
     let world = World::connected();
     let forbidden = || Reply::graphql(withheld(vec![refusal("FORBIDDEN", json!(["repository"]))]));
-    let header = format!("required; url={SSO}");
+    let sso = sso(&world);
+    let header = format!("required; url={sso}");
     for reply in [
         forbidden().with_header("X-GitHub-SSO", &header),
         Reply::status(403, r#"{"message":"Protected by SAML."}"#)
@@ -352,10 +358,11 @@ fn single_sign_on_names_where_to_authorize() {
     ] {
         let error = world.fails(reply);
         assert_eq!(error["kind"], "ssoRequired");
-        assert_eq!(error["url"], SSO);
-        assert_eq!(error["status"]["github"]["kind"], "connected");
+        assert_eq!(error["url"], sso);
+        assert_eq!(error["status"]["hosts"][0]["github"]["kind"], "connected");
     }
     for elsewhere in [
+        "https://github.com/orgs/octo-org/sso",
         "http://github.com/orgs/octo-org/sso",
         "https://github.com.evil.test/orgs/octo-org/sso",
         "https://github.com@evil.test/orgs/octo-org/sso",
@@ -444,7 +451,7 @@ fn unreadable_review_requests_fail_the_read() {
     ] {
         let error = world.fails(answer(requested.clone(), errors));
         assert_eq!(
-            error["status"]["github"]["kind"], "connected",
+            error["status"]["hosts"][0]["github"]["kind"], "connected",
             "{requested}"
         );
     }
@@ -472,7 +479,7 @@ fn failures_of_the_whole_request_keep_their_kind() {
         let error = world.fails(reply);
         assert_eq!(error["kind"], "gitHubFailed");
         assert_eq!(error["httpStatus"], http_status);
-        assert_eq!(error["status"]["github"]["kind"], "connected");
+        assert_eq!(error["status"]["hosts"][0]["github"]["kind"], "connected");
     }
 }
 
@@ -482,7 +489,7 @@ fn a_revoked_token_signs_out() {
     let error = world.fails(Reply::bad_credentials());
     assert_eq!(error["kind"], "signedOut");
     assert_eq!(
-        error["status"]["github"],
+        error["status"]["hosts"][0]["github"],
         json!({"kind": "notConnected", "ended": {"login": "octo", "reason": "revoked"}})
     );
     assert_eq!(world.open().unwrap_err()["kind"], "notConnected");
@@ -591,7 +598,7 @@ fn one_pull_request_answers_in_l1_gits_words() {
     world.github.graphql([Reply::recorded("pull-open")]);
     let answer = world.pull().unwrap();
     assert_eq!(answer["op"], "pullRequest");
-    assert_eq!(answer["status"]["github"]["login"], "octo");
+    assert_eq!(answer["status"]["hosts"][0]["github"]["login"], "octo");
     let hunk = "@@ -1,2 +1,2 @@\n-let file = read();\n+let file = read_once();";
     let facts = json!({
         "id": "PR_kwDOAPP12", "repositoryId": "R_kgDOAPP", "number": 12, "title": "Read the configuration file once",
@@ -768,12 +775,17 @@ fn a_disconnect_stops_the_second_ask() {
         while world.github.questions().is_empty() {
             thread::yield_now();
         }
-        world.send(json!({"op": "disconnect"})).unwrap();
+        world
+            .send(json!({"op": "disconnect", "host": "github.com"}))
+            .unwrap();
         answered.wait();
         read.join().unwrap()
     });
     assert_eq!(error["kind"], "interrupted");
-    assert_eq!(error["status"]["github"]["kind"], "notConnected");
+    assert_eq!(
+        error["status"]["hosts"][0]["github"]["kind"],
+        "notConnected"
+    );
     assert_eq!(asked_for_threads(&world), [true]);
 }
 

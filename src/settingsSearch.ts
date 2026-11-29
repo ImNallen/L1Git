@@ -62,7 +62,8 @@ export const settingsDestinations = {
     section: "hosts",
     label: "GitHub",
     description: "Sign in to read pull requests.",
-    keywords: "host account gh cli connect disconnect keychain",
+    keywords:
+      "host account gh cli connect disconnect keychain enterprise server ghes",
     targetId: "settings-github",
   },
 } satisfies Record<string, SettingsDestination>;

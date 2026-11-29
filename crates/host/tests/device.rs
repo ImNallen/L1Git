@@ -5,12 +5,12 @@ mod support;
 
 use std::path::Path;
 
-use l1_git_host::{ClientId, Endpoints, GhChoice, Host, HostConfig, Request, VaultChoice, run};
+use l1_git_host::{ClientId, Endpoints, GhChoice, HostConfig, Hosts, Request, VaultChoice, run};
 use serde_json::{Value, json};
 use support::{DEVICE_CODE, FakeGitHub, Form, Reply, Seen, USER_CODE};
 
-fn host(dir: &Path, github: &FakeGitHub, client_id: Option<&str>) -> Host {
-    Host::new(HostConfig {
+fn host(dir: &Path, github: &FakeGitHub, client_id: Option<&str>) -> Hosts {
+    Hosts::new(HostConfig {
         dir: dir.to_owned(),
         vault: VaultChoice::Memory,
         gh: GhChoice::At(dir.join("no-gh")),
@@ -19,7 +19,7 @@ fn host(dir: &Path, github: &FakeGitHub, client_id: Option<&str>) -> Host {
     })
 }
 
-fn send(host: &Host, request: Value) -> Result<Value, Value> {
+fn send(host: &Hosts, request: Value) -> Result<Value, Value> {
     let request: Request = serde_json::from_value(request).unwrap();
     let reply = match run(host, request) {
         Ok(response) => Ok(serde_json::to_value(response).unwrap()),
@@ -37,7 +37,7 @@ fn send(host: &Host, request: Value) -> Result<Value, Value> {
 struct World {
     dir: tempfile::TempDir,
     github: FakeGitHub,
-    host: Host,
+    host: Hosts,
 }
 
 impl World {
@@ -57,11 +57,13 @@ impl World {
     }
 
     fn start(&self) -> Value {
-        self.send(json!({"op": "deviceStart"})).unwrap()["status"]["deviceCode"].clone()
+        self.send(json!({"op": "deviceStart", "host": "github.com"}))
+            .unwrap()["status"]["hosts"][0]["deviceCode"]
+            .clone()
     }
 
     fn poll(&self, prompt: &Value) -> Result<Value, Value> {
-        self.send(json!({"op": "devicePoll", "session": prompt["session"]}))
+        self.send(json!({"op": "devicePoll", "host": "github.com", "session": prompt["session"]}))
     }
 
     fn token_requests(&self) -> usize {
@@ -84,8 +86,8 @@ fn browser_sign_in_end_to_end() {
         .github
         .answer("gho_device", Reply::user("octo", 1, Some("repo, read:org")));
     let fresh = world.send(json!({"op": "status"})).unwrap()["status"].clone();
-    assert_eq!(fresh["deviceSignIn"], true);
-    assert_eq!(fresh["deviceCode"], Value::Null);
+    assert_eq!(fresh["hosts"][0]["deviceSignIn"], true);
+    assert_eq!(fresh["hosts"][0]["deviceCode"], Value::Null);
 
     let prompt = world.start();
     assert_eq!(prompt["userCode"], USER_CODE);
@@ -106,13 +108,16 @@ fn browser_sign_in_end_to_end() {
     );
 
     let pending = world.poll(&prompt).unwrap()["status"].clone();
-    assert_eq!(pending["github"]["kind"], "notConnected");
-    assert_eq!(pending["deviceCode"]["session"], prompt["session"]);
+    assert_eq!(pending["hosts"][0]["github"]["kind"], "notConnected");
+    assert_eq!(
+        pending["hosts"][0]["deviceCode"]["session"],
+        prompt["session"]
+    );
     assert!(pending["revision"].as_u64() > fresh["revision"].as_u64());
 
     let connected = world.poll(&prompt).unwrap()["status"].clone();
-    assert_eq!(connected["deviceCode"], Value::Null);
-    let github = &connected["github"];
+    assert_eq!(connected["hosts"][0]["deviceCode"], Value::Null);
+    let github = &connected["hosts"][0]["github"];
     assert_eq!(github["kind"], "connected");
     assert_eq!(github["login"], "octo");
     assert_eq!(github["method"], "device");
@@ -138,8 +143,8 @@ fn browser_sign_in_end_to_end() {
 
     let restarted = host(world.dir.path(), &world.github, Some("fixture-client"));
     let saved = send(&restarted, json!({"op": "status"})).unwrap();
-    assert_eq!(saved["status"]["github"]["login"], "octo");
-    assert_eq!(saved["status"]["github"]["method"], "device");
+    assert_eq!(saved["status"]["hosts"][0]["github"]["login"], "octo");
+    assert_eq!(saved["status"]["hosts"][0]["github"]["method"], "device");
 }
 
 #[test]
@@ -152,13 +157,17 @@ fn slow_down_grows_the_interval_and_an_early_poll_stays_home() {
     assert_eq!(prompt["pollAfterMs"], 0);
 
     let slowed = world.poll(&prompt).unwrap()["status"].clone();
-    let wait = slowed["deviceCode"]["pollAfterMs"].as_u64().unwrap();
+    let wait = slowed["hosts"][0]["deviceCode"]["pollAfterMs"]
+        .as_u64()
+        .unwrap();
     assert!((4_000..=5_000).contains(&wait), "{wait}");
 
     let early = world.poll(&prompt).unwrap()["status"].clone();
     assert_eq!(world.token_requests(), 1, "an early poll asked GitHub");
     assert_eq!(early["revision"], slowed["revision"]);
-    let left = early["deviceCode"]["pollAfterMs"].as_u64().unwrap();
+    let left = early["hosts"][0]["deviceCode"]["pollAfterMs"]
+        .as_u64()
+        .unwrap();
     assert!(left > 0 && left <= wait, "{left}");
 }
 
@@ -175,9 +184,9 @@ fn expired_and_denied_codes_end_the_session() {
         let prompt = world.start();
         let error = world.poll(&prompt).unwrap_err();
         assert_eq!(error["kind"], kind);
-        assert_eq!(error["status"]["deviceCode"], Value::Null);
+        assert_eq!(error["status"]["hosts"][0]["deviceCode"], Value::Null);
         assert_eq!(
-            error["status"]["github"],
+            error["status"]["hosts"][0]["github"],
             json!({"kind": "notConnected", "ended": null})
         );
         world.poll(&prompt).unwrap();
@@ -194,14 +203,14 @@ fn cancel_replace_and_stale_sessions_are_harmless() {
     assert_ne!(first["session"], second["session"]);
     let replaced = world.poll(&first).unwrap();
     assert_eq!(
-        replaced["status"]["deviceCode"]["session"],
+        replaced["status"]["hosts"][0]["deviceCode"]["session"],
         second["session"]
     );
     assert_eq!(world.token_requests(), 0, "polled a replaced session");
 
-    let cancel = json!({"op": "deviceCancel", "session": second["session"]});
+    let cancel = json!({"op": "deviceCancel", "host": "github.com", "session": second["session"]});
     let cancelled = world.send(cancel.clone()).unwrap();
-    assert_eq!(cancelled["status"]["deviceCode"], Value::Null);
+    assert_eq!(cancelled["status"]["hosts"][0]["deviceCode"], Value::Null);
     let again = world.send(cancel).unwrap();
     assert_eq!(again["status"], cancelled["status"]);
     world.poll(&second).unwrap();
@@ -214,16 +223,20 @@ fn start_keeps_no_session_when_github_refuses_or_names_another_site() {
     world
         .github
         .device_code(Reply::oauth_error("device_flow_disabled"));
-    let refused = world.send(json!({"op": "deviceStart"})).unwrap_err();
+    let refused = world
+        .send(json!({"op": "deviceStart", "host": "github.com"}))
+        .unwrap_err();
     assert_eq!(refused["kind"], "gitHubFailed");
-    assert_eq!(refused["status"]["deviceCode"], Value::Null);
+    assert_eq!(refused["status"]["hosts"][0]["deviceCode"], Value::Null);
 
     world
         .github
         .device_code(Reply::device_code("https://example.com/login/device", 5));
-    let elsewhere = world.send(json!({"op": "deviceStart"})).unwrap_err();
+    let elsewhere = world
+        .send(json!({"op": "deviceStart", "host": "github.com"}))
+        .unwrap_err();
     assert_eq!(elsewhere["kind"], "gitHubFailed");
-    assert_eq!(elsewhere["status"]["deviceCode"], Value::Null);
+    assert_eq!(elsewhere["status"]["hosts"][0]["deviceCode"], Value::Null);
 }
 
 #[test]
@@ -232,15 +245,15 @@ fn without_a_client_id_browser_sign_in_is_unavailable() {
     let github = FakeGitHub::start();
     let host = host(dir.path(), &github, None);
     let status = send(&host, json!({"op": "status"})).unwrap();
-    assert_eq!(status["status"]["deviceSignIn"], false);
+    assert_eq!(status["status"]["hosts"][0]["deviceSignIn"], false);
     for request in [
-        json!({"op": "deviceStart"}),
-        json!({"op": "devicePoll", "session": "1"}),
-        json!({"op": "deviceCancel", "session": "1"}),
+        json!({"op": "deviceStart", "host": "github.com"}),
+        json!({"op": "devicePoll", "host": "github.com", "session": "1"}),
+        json!({"op": "deviceCancel", "host": "github.com", "session": "1"}),
     ] {
         let error = send(&host, request.clone()).unwrap_err();
         assert_eq!(error["kind"], "deviceUnavailable", "{request}");
-        assert_eq!(error["status"]["deviceSignIn"], false);
+        assert_eq!(error["status"]["hosts"][0]["deviceSignIn"], false);
     }
     assert!(github.forms().is_empty());
 }

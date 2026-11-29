@@ -1,4 +1,4 @@
-//! L1 Git's side of GitHub. Build one `Host` and send it `Request`s with
+//! L1 Git's side of GitHub. Build one `Hosts` and send it `Request`s with
 //! `run`. Every reply, error or not, carries the current `Status`, so a screen
 //! that mirrors it is always current. Tokens never leave this crate.
 
@@ -8,6 +8,7 @@ mod drafts;
 mod gh;
 mod github;
 mod graphql;
+mod hosts;
 mod process;
 mod pulls;
 mod state;
@@ -23,28 +24,32 @@ mod support;
 mod tests;
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use drafts::BookKey;
 use gh::Gh;
 use github::Http;
-use state::{Saved, State, Unreadable, unix_millis};
-use vault::{MemoryVault, SystemVault, Vault};
+use state::{Revision, Saved, State, Unreadable};
+use vault::Vault;
 use wire::Failure;
 
 pub use device::ClientId;
-pub use github::{Endpoints, Login};
+pub use github::{Endpoints, HostName, Login};
+pub use hosts::Hosts;
 pub use wire::{
     Access, Answer, ConnectionView, DevicePrompt, EndReason, Ended, ErrorKind, GhProbe,
-    GitHubStatus, HostError, KeychainProblem, Method, Request, Response, Status,
+    GitHubStatus, HostError, HostStatus, KeychainProblem, Method, Request, Response, Status,
 };
 
 pub struct HostConfig {
-    /// Where `host.json` lives.
+    /// Where `host.json` and `enterprise.json` live.
     pub dir: PathBuf,
     pub vault: VaultChoice,
     pub gh: GhChoice,
+    /// github.com's. A loopback fixture here lets GitHub Enterprise Servers
+    /// be loopback fixtures too.
     pub github: Endpoints,
+    /// github.com's OAuth app.
     pub client_id: Option<ClientId>,
 }
 
@@ -57,41 +62,54 @@ pub enum VaultChoice {
     Memory,
 }
 
+#[derive(Clone)]
 pub enum GhChoice {
     /// PATH, then the install directories a desktop launch leaves off PATH.
     Search,
     At(PathBuf),
 }
 
-/// Owns the GitHub connection, its token, and every call to GitHub. Share it
-/// as `Arc<Host>`.
-pub struct Host {
+/// What every GitHub's `Host` shares: one keychain, one gh, one count of
+/// changes.
+#[derive(Clone)]
+pub(crate) struct Shared {
+    vault: Arc<dyn Vault>,
+    gh: GhChoice,
+    revision: Arc<Revision>,
+}
+
+/// Where one GitHub lives, and what L1 Git calls it.
+pub(crate) struct Place {
+    name: HostName,
+    enterprise: bool,
+    /// Holds its `host.json` and `drafts.json`.
+    dir: PathBuf,
+    endpoints: Endpoints,
+    /// The name gh keeps its sign-in under.
+    gh_hostname: String,
+    client_id: Option<ClientId>,
+}
+
+/// Owns one GitHub's connection, its token, and every call to it.
+pub(crate) struct Host {
+    name: HostName,
+    enterprise: bool,
     file: PathBuf,
     endpoints: Endpoints,
     gh: Gh,
-    vault: Box<dyn Vault>,
+    vault: Arc<dyn Vault>,
     http: Http,
     client_id: Option<ClientId>,
+    revision: Arc<Revision>,
     writer: Mutex<()>,
     state: Mutex<State>,
 }
 
 impl Host {
-    /// Reads `host.json` and nothing else, so building a host never prompts
+    /// Reads `host.json` and nothing else, so opening a host never prompts
     /// for the keychain or waits on the network.
-    pub fn new(config: HostConfig) -> Host {
-        let vault: Box<dyn Vault> = match config.vault {
-            VaultChoice::System { service } => Box::new(SystemVault::new(service)),
-            VaultChoice::Memory => Box::<MemoryVault>::default(),
-        };
-        Host {
-            client_id: config.client_id,
-            ..Host::with_vault(config.dir, config.github, config.gh, vault)
-        }
-    }
-
-    fn with_vault(dir: PathBuf, endpoints: Endpoints, gh: GhChoice, vault: Box<dyn Vault>) -> Host {
-        let file = dir.join("host.json");
+    fn open(place: Place, shared: &Shared) -> Host {
+        let file = place.dir.join("host.json");
         let (saved, ended) = match Saved::load(&file) {
             Ok(saved) => (saved, None),
             Err(Unreadable) => (
@@ -103,29 +121,23 @@ impl Host {
             ),
         };
         Host {
-            http: Http::new(!endpoints.api().is_loopback()),
+            name: place.name,
+            enterprise: place.enterprise,
+            http: Http::new(!place.endpoints.api().is_loopback()),
             file,
-            endpoints,
-            gh: Gh::new(gh),
-            vault,
-            client_id: None,
+            endpoints: place.endpoints,
+            gh: Gh::new(shared.gh.clone(), place.gh_hostname),
+            vault: Arc::clone(&shared.vault),
+            client_id: place.client_id,
+            revision: Arc::clone(&shared.revision),
             writer: Mutex::new(()),
             state: Mutex::new(State {
-                revision: unix_millis(),
                 saved,
                 ended,
                 device: None,
+                retired: false,
             }),
         }
-    }
-
-    /// For a transport whose blocking task died before `run` answered.
-    pub fn interrupted(&self) -> HostError {
-        Failure::new(
-            ErrorKind::Interrupted,
-            "L1 Git stopped before GitHub answered. Try again.",
-        )
-        .with(self.status())
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -138,39 +150,79 @@ impl Host {
     clippy::result_large_err,
     reason = "a HostError is built once per request, here, and never propagated"
 )]
-pub fn run(host: &Host, request: Request) -> Result<Response, HostError> {
-    let outcome = match request {
-        Request::Status {} => Ok(Answer::Status),
-        Request::ProbeGh {} => Ok(Answer::ProbeGh(host.probe_gh())),
-        Request::ConnectGh { login } => host.connect_gh(login).map(|()| Answer::ConnectGh),
-        Request::Disconnect {} => host.disconnect().map(|()| Answer::Disconnect),
-        Request::Verify {} => host.verify().map(|()| Answer::Verify),
-        Request::DeviceStart {} => host.device_start().map(|()| Answer::DeviceStart),
-        Request::DevicePoll { session } => host.device_poll(&session).map(|()| Answer::DevicePoll),
-        Request::DeviceCancel { session } => {
-            host.device_cancel(&session).map(|()| Answer::DeviceCancel)
+pub fn run(hosts: &Hosts, request: Request) -> Result<Response, HostError> {
+    let outcome = answer(hosts, request);
+    let status = hosts.status();
+    match outcome {
+        Ok(answer) => Ok(Response { answer, status }),
+        Err(failure) => Err(failure.with(status)),
+    }
+}
+
+fn answer(hosts: &Hosts, request: Request) -> Result<Answer, Failure> {
+    Ok(match request {
+        Request::Status {} => Answer::Status,
+        Request::AddHost { url, client_id } => {
+            hosts.add(&url, client_id.as_deref())?;
+            Answer::AddHost
         }
-        Request::PullRequests { repository, list } => host
-            .with_github(|github| github.pull_requests(&repository, list))
-            .map(|read| Answer::PullRequests(read.value)),
-        Request::PullRequest { repository, number } => host
-            .with_github(|github| github.pull_request(&repository, number))
-            .map(|read| Answer::PullRequest(Box::new(read.value))),
+        Request::RemoveHost { host } => {
+            hosts.remove(&host)?;
+            Answer::RemoveHost
+        }
+        Request::ProbeGh { host } => Answer::ProbeGh(hosts.get(&host)?.probe_gh()),
+        Request::ConnectGh { host, login } => {
+            hosts.get(&host)?.connect_gh(login)?;
+            Answer::ConnectGh
+        }
+        Request::Disconnect { host } => {
+            hosts.get(&host)?.disconnect()?;
+            Answer::Disconnect
+        }
+        Request::Verify { host } => {
+            hosts.get(&host)?.verify()?;
+            Answer::Verify
+        }
+        Request::DeviceStart { host } => {
+            hosts.get(&host)?.device_start()?;
+            Answer::DeviceStart
+        }
+        Request::DevicePoll { host, session } => {
+            hosts.get(&host)?.device_poll(&session)?;
+            Answer::DevicePoll
+        }
+        Request::DeviceCancel { host, session } => {
+            hosts.get(&host)?.device_cancel(&session)?;
+            Answer::DeviceCancel
+        }
+        Request::PullRequests { repository, list } => {
+            let (host, repository) = repository.split();
+            let read = hosts
+                .get(&host)?
+                .with_github(|github| github.pull_requests(&repository, list))?;
+            Answer::PullRequests(read.value)
+        }
+        Request::PullRequest { repository, number } => {
+            let (host, repository) = repository.split();
+            let read = hosts
+                .get(&host)?
+                .with_github(|github| github.pull_request(&repository, number))?;
+            Answer::PullRequest(Box::new(read.value))
+        }
         Request::Drafts {
             login,
             repository,
             number,
             change,
-        } => host
-            .drafts(
-                &BookKey {
-                    login,
-                    repository,
-                    number,
-                },
-                change,
-            )
-            .map(Answer::Drafts),
+        } => {
+            let (host, repository) = repository.split();
+            let key = BookKey {
+                login,
+                repository,
+                number,
+            };
+            Answer::Drafts(hosts.get(&host)?.drafts(&key, change)?)
+        }
         Request::Write {
             as_login,
             repository,
@@ -179,12 +231,13 @@ pub fn run(host: &Host, request: Request) -> Result<Response, HostError> {
             write,
             drafts,
         } => {
+            let (host, repository) = repository.split();
             let key = BookKey {
                 login: as_login,
                 repository,
                 number,
             };
-            Ok(Answer::Write(host.write(&key, attempt, write, &drafts)))
+            Answer::Write(hosts.get(&host)?.write(&key, attempt, write, &drafts))
         }
         Request::SendAgain {
             as_login,
@@ -192,40 +245,38 @@ pub fn run(host: &Host, request: Request) -> Result<Response, HostError> {
             number,
             attempt,
         } => {
+            let (host, repository) = repository.split();
             let key = BookKey {
                 login: as_login,
                 repository,
                 number,
             };
-            Ok(Answer::SendAgain(host.send_again(&key, &attempt)))
+            Answer::SendAgain(hosts.get(&host)?.send_again(&key, &attempt))
         }
         Request::Check {
             as_login,
             repository,
             number,
-        } => host
-            .check(&BookKey {
+        } => {
+            let (host, repository) = repository.split();
+            let key = BookKey {
                 login: as_login,
                 repository,
                 number,
-            })
-            .map(Answer::Check),
-        Request::OpenPullContext { repository, head } => host
-            .open_context(&repository, &head)
-            .map(Answer::OpenPullContext),
+            };
+            Answer::Check(hosts.get(&host)?.check(&key)?)
+        }
+        Request::OpenPullContext { repository, head } => {
+            let (host, repository) = repository.split();
+            Answer::OpenPullContext(hosts.get(&host)?.open_context(&repository, &head)?)
+        }
         Request::OpenPull {
             as_login,
             repository,
             open,
-        } => Ok(Answer::OpenPull(host.open_pull(
-            &as_login,
-            &repository,
-            &open,
-        ))),
-    };
-    let status = host.status();
-    match outcome {
-        Ok(answer) => Ok(Response { answer, status }),
-        Err(failure) => Err(failure.with(status)),
-    }
+        } => {
+            let (host, repository) = repository.split();
+            Answer::OpenPull(hosts.get(&host)?.open_pull(&as_login, &repository, &open))
+        }
+    })
 }

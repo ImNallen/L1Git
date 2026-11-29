@@ -78,10 +78,12 @@ impl From<ApiBase> for String {
     }
 }
 
-/// Where a host sends tokens: GitHub itself, or a loopback fixture.
+/// Where one GitHub takes requests: github.com, a GitHub Enterprise Server,
+/// or a loopback fixture.
 #[derive(Clone, Debug)]
 pub struct Endpoints {
     api: ApiBase,
+    graphql: Url,
     web: Url,
 }
 
@@ -89,6 +91,7 @@ impl Endpoints {
     pub fn github_com() -> Endpoints {
         Endpoints {
             api: ApiBase::parse("https://api.github.com/").expect("a fixed https address"),
+            graphql: Url::parse("https://api.github.com/graphql").expect("a fixed https address"),
             web: Url::parse("https://github.com/").expect("a fixed https address"),
         }
     }
@@ -104,17 +107,169 @@ impl Endpoints {
             ));
         }
         Ok(Endpoints {
+            graphql: api.0.join("graphql").expect("a base address takes a path"),
             web: api.0.clone(),
             api,
         })
+    }
+
+    /// A GitHub Enterprise Server answers its REST API under `/api/v3/` and
+    /// GraphQL at `/api/graphql`.
+    pub(crate) fn enterprise(server: &EnterpriseUrl) -> Endpoints {
+        let web = server.0.clone();
+        let join = |path: &str| web.join(path).expect("a server address takes a path");
+        Endpoints {
+            api: ApiBase(join("api/v3/")),
+            graphql: join("api/graphql"),
+            web,
+        }
     }
 
     pub(crate) fn api(&self) -> &ApiBase {
         &self.api
     }
 
+    pub(crate) fn graphql(&self) -> &Url {
+        &self.graphql
+    }
+
     pub(crate) fn web(&self) -> &Url {
         &self.web
+    }
+}
+
+/// A GitHub's name as remotes and the webview give it: the lowercase
+/// hostname, without a port.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct HostName(String);
+
+impl HostName {
+    pub(crate) fn github_com() -> HostName {
+        HostName("github.com".to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for HostName {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<HostName, String> {
+        let name = value.to_ascii_lowercase();
+        let valid = (1..=253).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+            && !name.starts_with(['.', '-'])
+            && !name.ends_with('.')
+            && !name.contains("..")
+            && !windows_reserved(&name);
+        if valid {
+            Ok(HostName(name))
+        } else {
+            Err(format!("{value:?} is not a host name."))
+        }
+    }
+}
+
+/// Each name is a folder under `hosts`, and Windows refuses a folder named
+/// for a device, with or without an extension.
+fn windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|device| {
+            stem.strip_prefix(device)
+                .is_some_and(|digit| digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit())
+        })
+}
+
+impl From<HostName> for String {
+    fn from(name: HostName) -> String {
+        name.0
+    }
+}
+
+impl std::fmt::Display for HostName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The address of a GitHub Enterprise Server, as `https://host[:port]/`. It
+/// names the server alone: no path, user, query or fragment.
+#[derive(Clone, Debug)]
+pub(crate) struct EnterpriseUrl(Url);
+
+impl EnterpriseUrl {
+    /// `loopback` lets plain http reach a loopback fixture, for tests and the
+    /// development bridge only. A bare host name means https.
+    pub(crate) fn parse(raw: &str, loopback: bool) -> Result<EnterpriseUrl, String> {
+        let raw = raw.trim();
+        let example = "Enter the server's address, such as https://github.example.com.";
+        let written = if raw.contains("://") {
+            raw.to_owned()
+        } else {
+            format!("https://{raw}")
+        };
+        let url =
+            Url::parse(&written).map_err(|_| format!("{raw:?} is not a web address. {example}"))?;
+        match url.scheme() {
+            "https" => {}
+            "http" if loopback && self::loopback(&url) => {}
+            _ => return Err(format!("{raw} must use https. {example}")),
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(format!(
+                "Leave the user name and password out of the address. {example}"
+            ));
+        }
+        if url.query().is_some() || url.fragment().is_some() || url.path() != "/" {
+            return Err(format!(
+                "Enter the server's address alone, without a path. {example}"
+            ));
+        }
+        let host = match url.host() {
+            Some(url::Host::Domain(name)) => name.to_owned(),
+            Some(url::Host::Ipv4(ip)) => ip.to_string(),
+            _ => {
+                return Err(format!(
+                    "Enter the server's name or IPv4 address. {example}"
+                ));
+            }
+        };
+        if host == "github.com" || host.ends_with(".github.com") {
+            return Err(
+                "github.com is always in Hosts. Add a GitHub Enterprise Server here.".to_owned(),
+            );
+        }
+        if host == "ghe.com" || host.ends_with(".ghe.com") {
+            return Err("L1 Git does not reach GitHub Enterprise Cloud with data residency on GHE.com yet. Add a GitHub Enterprise Server here.".to_owned());
+        }
+        HostName::try_from(host)
+            .map_err(|_| format!("{raw:?} is not a server address. {example}"))?;
+        Ok(EnterpriseUrl(url))
+    }
+
+    pub(crate) fn name(&self) -> HostName {
+        HostName::try_from(self.0.host_str().unwrap_or_default().to_owned())
+            .expect("parse checked the host")
+    }
+
+    /// The host and a port that is not the scheme's own, as gh's `--hostname`
+    /// takes them.
+    pub(crate) fn authority(&self) -> String {
+        match self.0.port() {
+            Some(port) => format!("{}:{port}", self.name()),
+            None => self.name().0,
+        }
+    }
+
+    /// Without the trailing slash, as a person writes it.
+    pub(crate) fn display(&self) -> String {
+        self.0.as_str().trim_end_matches('/').to_owned()
     }
 }
 
@@ -253,7 +408,7 @@ fn build(https_only: bool) -> Option<Client> {
 
 pub(crate) struct GitHub<'a> {
     pub(crate) http: &'a Client,
-    api: &'a ApiBase,
+    endpoints: &'a Endpoints,
     token: &'a Token,
     /// The connection the token is from. None for a sign-in that is not one yet.
     connection: Option<(&'a Host, CommitId)>,
@@ -315,7 +470,20 @@ pub(crate) fn reaching(error: &reqwest::Error) -> ApiError {
 
 impl GitHub<'_> {
     pub(crate) fn url(&self, path: &str) -> Result<Url, ApiError> {
-        self.api.0.join(path).map_err(|_| ApiError::Unexpected)
+        self.endpoints
+            .api()
+            .0
+            .join(path)
+            .map_err(|_| ApiError::Unexpected)
+    }
+
+    pub(crate) fn graphql_url(&self) -> Url {
+        self.endpoints.graphql().clone()
+    }
+
+    /// Where this GitHub's single sign-on links lead.
+    pub(crate) fn web(&self) -> &Url {
+        self.endpoints.web()
     }
 
     /// `Ended` promises nothing was sent, so the generation check must stay
@@ -334,7 +502,7 @@ impl GitHub<'_> {
         let headers = response.headers().clone();
         let body = read_body(response);
         let seen = body.as_deref().unwrap_or_default();
-        match classify(status, &headers, seen, unix_secs()) {
+        match classify(status, &headers, seen, unix_secs(), self.web()) {
             Some(error) => Err(error),
             None => Ok((headers, body?)),
         }
@@ -397,14 +565,20 @@ pub(crate) fn reset_at(headers: &HeaderMap, now: u64) -> Option<u64> {
 }
 
 /// Where the user authorizes a token for an organization's single sign-on. The
-/// window offers it as a link, so it has to lead to GitHub.
-pub(crate) fn sso_url(headers: &HeaderMap) -> Option<String> {
+/// window offers it as a link, so it has to lead to the GitHub at `web`.
+pub(crate) fn sso_url(headers: &HeaderMap, web: &Url) -> Option<String> {
     let url = header(headers, "x-github-sso")?.strip_prefix("required; url=")?;
     let url = Url::parse(url).ok()?;
-    (url.scheme() == "https" && url.host_str() == Some("github.com")).then(|| url.into())
+    (url.scheme() == web.scheme() && url.origin() == web.origin()).then(|| url.into())
 }
 
-fn classify(status: u16, headers: &HeaderMap, body: &[u8], now: u64) -> Option<ApiError> {
+fn classify(
+    status: u16,
+    headers: &HeaderMap,
+    body: &[u8],
+    now: u64,
+    web: &Url,
+) -> Option<ApiError> {
     let limited = status == 429
         || retry_after(headers).is_some()
         || header(headers, "x-ratelimit-remaining") == Some("0");
@@ -420,7 +594,7 @@ fn classify(status: u16, headers: &HeaderMap, body: &[u8], now: u64) -> Option<A
             struct Refusal {
                 message: String,
             }
-            if let Some(url) = sso_url(headers) {
+            if let Some(url) = sso_url(headers, web) {
                 return Some(ApiError::SsoRequired { url });
             }
             let message = serde_json::from_slice::<Refusal>(body)
@@ -434,13 +608,13 @@ fn classify(status: u16, headers: &HeaderMap, body: &[u8], now: u64) -> Option<A
 
 pub(crate) fn verify(
     http: &Client,
-    api: &ApiBase,
+    endpoints: &Endpoints,
     method: Method,
     token: Token,
 ) -> Result<Verified, ApiError> {
     let (account, access) = GitHub {
         http,
-        api,
+        endpoints,
         token: &token,
         connection: None,
     }
@@ -504,7 +678,7 @@ impl Host {
         };
         Ok(call(&GitHub {
             http: self.http.client()?,
-            api,
+            endpoints: &self.endpoints,
             token: &token,
             connection: Some((self, generation)),
         }))
@@ -605,15 +779,19 @@ mod tests {
             .collect()
     }
 
+    fn web() -> Url {
+        Url::parse("https://github.com/").unwrap()
+    }
+
     fn kind(status: u16, pairs: &[(&'static str, &str)], body: &str) -> Option<ErrorKind> {
-        classify(status, &headers(pairs), body.as_bytes(), 1_000)
+        classify(status, &headers(pairs), body.as_bytes(), 1_000, &web())
             .map(|error| api_failure(error).kind)
     }
 
     #[test]
     fn a_secondary_rate_limit_asks_to_slow_down() {
         let said = |pairs: &[(&'static str, &str)]| {
-            classify(403, &headers(pairs), b"{}", 1_000)
+            classify(403, &headers(pairs), b"{}", 1_000, &web())
                 .map(|error| api_failure(error).message)
                 .unwrap()
         };
@@ -655,6 +833,7 @@ mod tests {
             &HeaderMap::new(),
             br#"{"message":"Resource protected by organization SAML enforcement."}"#,
             0,
+            &web(),
         )
         .map(api_failure)
         .unwrap();
@@ -694,6 +873,194 @@ mod tests {
             stored.is_err(),
             "a saved record cannot name plain http either"
         );
+    }
+
+    #[test]
+    fn sso_links_lead_only_to_the_github_that_asked() {
+        let sso = |url: &str, web: &str| {
+            sso_url(
+                &headers(&[("x-github-sso", &format!("required; url={url}"))]),
+                &Url::parse(web).unwrap(),
+            )
+        };
+        let github = "https://github.com/orgs/acme/sso?authorization_request=1";
+        assert_eq!(sso(github, "https://github.com/").as_deref(), Some(github));
+        let enterprise = "https://ghe.example.com/orgs/acme/sso";
+        assert_eq!(
+            sso(enterprise, "https://ghe.example.com/").as_deref(),
+            Some(enterprise)
+        );
+        assert_eq!(sso(enterprise, "https://github.com/"), None);
+        assert_eq!(sso(github, "https://ghe.example.com/"), None);
+        assert_eq!(
+            sso(
+                "http://ghe.example.com/orgs/acme/sso",
+                "https://ghe.example.com/"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn enterprise_urls_name_a_server_alone() {
+        let parse = |raw: &str| EnterpriseUrl::parse(raw, false);
+        for (raw, display, name, authority) in [
+            (
+                "https://ghe.example.com",
+                "https://ghe.example.com",
+                "ghe.example.com",
+                "ghe.example.com",
+            ),
+            (
+                "https://ghe.example.com/",
+                "https://ghe.example.com",
+                "ghe.example.com",
+                "ghe.example.com",
+            ),
+            (
+                "  https://GHE.Example.COM/ ",
+                "https://ghe.example.com",
+                "ghe.example.com",
+                "ghe.example.com",
+            ),
+            (
+                "ghe.example.com",
+                "https://ghe.example.com",
+                "ghe.example.com",
+                "ghe.example.com",
+            ),
+            (
+                "https://ghe.example.com:443",
+                "https://ghe.example.com",
+                "ghe.example.com",
+                "ghe.example.com",
+            ),
+            (
+                "https://ghe.example.com:8443/",
+                "https://ghe.example.com:8443",
+                "ghe.example.com",
+                "ghe.example.com:8443",
+            ),
+            (
+                "ghe.example.com:8443",
+                "https://ghe.example.com:8443",
+                "ghe.example.com",
+                "ghe.example.com:8443",
+            ),
+            (
+                "https://10.0.0.5",
+                "https://10.0.0.5",
+                "10.0.0.5",
+                "10.0.0.5",
+            ),
+            (
+                "https://github.example.com",
+                "https://github.example.com",
+                "github.example.com",
+                "github.example.com",
+            ),
+            (
+                "https://github.com.evil",
+                "https://github.com.evil",
+                "github.com.evil",
+                "github.com.evil",
+            ),
+        ] {
+            let url = parse(raw).unwrap_or_else(|error| panic!("{raw}: {error}"));
+            assert_eq!(url.display(), display, "{raw}");
+            assert_eq!(url.name().as_str(), name, "{raw}");
+            assert_eq!(url.authority(), authority, "{raw}");
+        }
+        for refused in [
+            "",
+            "http://ghe.example.com",
+            "ftp://ghe.example.com",
+            "https://user@ghe.example.com",
+            "https://user:pw@ghe.example.com",
+            "https://ghe.example.com/api/v3",
+            "https://ghe.example.com/org",
+            "https://ghe.example.com/?x=1",
+            "https://ghe.example.com/#top",
+            "https://[::1]/",
+            "https://github.com",
+            "https://GitHub.com/",
+            "github.com",
+            "https://www.github.com",
+            "https://api.github.com/",
+            "https://gist.github.com",
+            "https://github.com.",
+            "https://ghe.example.com.",
+            "https://nul.example.com",
+            "https://acme.ghe.com",
+            "http://127.0.0.1:8080/",
+        ] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+        let fixture = EnterpriseUrl::parse("http://127.0.0.1:8080/", true).unwrap();
+        assert_eq!(fixture.name().as_str(), "127.0.0.1");
+        assert_eq!(fixture.authority(), "127.0.0.1:8080");
+        assert!(
+            EnterpriseUrl::parse("http://ghe.example.com", true).is_err(),
+            "plain http reaches only a loopback fixture"
+        );
+    }
+
+    #[test]
+    fn endpoints_for_github_com_and_an_enterprise_server() {
+        let urls = |endpoints: &Endpoints| {
+            (
+                endpoints.api().as_str().to_owned(),
+                endpoints.graphql().to_string(),
+                endpoints.web().to_string(),
+            )
+        };
+        assert_eq!(
+            urls(&Endpoints::github_com()),
+            (
+                "https://api.github.com/".to_owned(),
+                "https://api.github.com/graphql".to_owned(),
+                "https://github.com/".to_owned(),
+            )
+        );
+        let server = EnterpriseUrl::parse("https://ghe.example.com", false).unwrap();
+        assert_eq!(
+            urls(&Endpoints::enterprise(&server)),
+            (
+                "https://ghe.example.com/api/v3/".to_owned(),
+                "https://ghe.example.com/api/graphql".to_owned(),
+                "https://ghe.example.com/".to_owned(),
+            )
+        );
+        let ported = EnterpriseUrl::parse("https://ghe.example.com:8443", false).unwrap();
+        assert_eq!(
+            urls(&Endpoints::enterprise(&ported)).1,
+            "https://ghe.example.com:8443/api/graphql"
+        );
+    }
+
+    #[test]
+    fn host_names_are_lowercase_names_without_ports() {
+        let name = |raw: &str| HostName::try_from(raw.to_owned()).map(|name| name.0);
+        assert_eq!(name("GitHub.com").as_deref(), Ok("github.com"));
+        assert_eq!(name("127.0.0.1").as_deref(), Ok("127.0.0.1"));
+        assert_eq!(name("console.corp").as_deref(), Ok("console.corp"));
+        assert_eq!(name("com10.corp").as_deref(), Ok("com10.corp"));
+        for refused in [
+            "",
+            "github.com:443",
+            "a b",
+            "-x",
+            ".x",
+            "https://github.com",
+            "[::1]",
+            "ghe.corp.",
+            "ghe..corp",
+            "con",
+            "COM1.corp",
+            "lpt9",
+        ] {
+            assert!(name(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

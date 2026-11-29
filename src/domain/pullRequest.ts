@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { githubRepositorySchema, oidSchema } from "./repository";
+import { oidSchema, repositoryNameSchema } from "./repository";
 
 const page = <Item extends z.ZodType>(item: Item) =>
   z.object({ items: z.array(item), total: z.number().int().nonnegative() });
@@ -121,7 +121,7 @@ export const pullRequestSchema = z.object({
   head: z.object({
     branch: z.string(),
     oid: oidSchema,
-    repository: githubRepositorySchema.nullable(),
+    repository: repositoryNameSchema.nullable(),
     crossRepository: z.boolean(),
     maintainerCanModify: z.boolean(),
     /** Null once the branch is deleted. */

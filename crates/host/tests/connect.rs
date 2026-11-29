@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::{fs, thread};
 
-use l1_git_host::{Endpoints, GhChoice, Host, HostConfig, Request, VaultChoice, run};
+use l1_git_host::{Endpoints, GhChoice, HostConfig, Hosts, Request, VaultChoice, run};
 use serde_json::{Value, json};
 use support::{FakeGh, FakeGitHub, Reply, Seen};
 
@@ -15,7 +15,7 @@ struct World {
     dir: tempfile::TempDir,
     gh: FakeGh,
     github: FakeGitHub,
-    host: Host,
+    host: Hosts,
 }
 
 impl World {
@@ -41,7 +41,7 @@ impl World {
         send(&self.host, request)
     }
 
-    fn restart(&self) -> Host {
+    fn restart(&self) -> Hosts {
         host(self.dir.path(), GhChoice::At(self.gh.path()), &self.github)
     }
 
@@ -50,8 +50,8 @@ impl World {
     }
 }
 
-fn host(dir: &Path, gh: GhChoice, github: &FakeGitHub) -> Host {
-    Host::new(HostConfig {
+fn host(dir: &Path, gh: GhChoice, github: &FakeGitHub) -> Hosts {
+    Hosts::new(HostConfig {
         dir: dir.to_owned(),
         vault: VaultChoice::Memory,
         gh,
@@ -60,7 +60,7 @@ fn host(dir: &Path, gh: GhChoice, github: &FakeGitHub) -> Host {
     })
 }
 
-fn send(host: &Host, request: Value) -> Result<Value, Value> {
+fn send(host: &Hosts, request: Value) -> Result<Value, Value> {
     let request: Request = serde_json::from_value(request).unwrap();
     match run(host, request) {
         Ok(response) => Ok(serde_json::to_value(response).unwrap()),
@@ -69,7 +69,7 @@ fn send(host: &Host, request: Value) -> Result<Value, Value> {
 }
 
 fn connect(login: &str) -> Value {
-    json!({"op": "connectGh", "login": login})
+    json!({"op": "connectGh", "host": "github.com", "login": login})
 }
 
 fn seen(authorization: &str) -> Seen {
@@ -82,7 +82,9 @@ fn seen(authorization: &str) -> Seen {
 #[test]
 fn connect_gh_end_to_end() {
     let world = World::new();
-    let probe = world.send(json!({"op": "probeGh"})).unwrap();
+    let probe = world
+        .send(json!({"op": "probeGh", "host": "github.com"}))
+        .unwrap();
     assert_eq!(
         probe["data"],
         json!({"kind": "ready", "login": "octo", "access": "private", "path": world.gh.path().display().to_string()})
@@ -90,7 +92,7 @@ fn connect_gh_end_to_end() {
 
     let connected = world.send(connect("octo")).unwrap();
     assert_eq!(connected["op"], "connectGh");
-    let github = &connected["status"]["github"];
+    let github = &connected["status"]["hosts"][0]["github"];
     assert_eq!(github["kind"], "connected");
     assert_eq!(github["login"], "octo");
     assert_eq!(github["api"], world.github.url());
@@ -124,20 +126,22 @@ fn connect_gh_end_to_end() {
     }
 
     let restarted = send(&world.restart(), json!({"op": "status"})).unwrap();
-    assert_eq!(restarted["status"]["github"]["login"], "octo");
+    assert_eq!(restarted["status"]["hosts"][0]["github"]["login"], "octo");
 }
 
 #[test]
 fn connect_copies_the_consented_account_after_gh_switches() {
     let world = World::new();
-    world.send(json!({"op": "probeGh"})).unwrap();
+    world
+        .send(json!({"op": "probeGh", "host": "github.com"}))
+        .unwrap();
     world.gh.signed_in_as("hubot");
     world.gh.token("hubot", "gho_hubot");
     world
         .github
         .answer("gho_hubot", Reply::user("hubot", 2, Some("repo")));
     let connected = world.send(connect("octo")).unwrap();
-    assert_eq!(connected["status"]["github"]["login"], "octo");
+    assert_eq!(connected["status"]["hosts"][0]["github"]["login"], "octo");
     assert_eq!(world.github.seen(), [seen("gho_octo")]);
 }
 
@@ -152,7 +156,7 @@ fn connect_refuses_a_token_for_another_account() {
     assert_eq!(error["expected"], "octo");
     assert_eq!(error["found"], "hubot");
     assert_eq!(
-        error["status"]["github"],
+        error["status"]["hosts"][0]["github"],
         json!({"kind": "notConnected", "ended": null})
     );
     assert_eq!(world.file(), "", "nothing was saved");
@@ -175,7 +179,7 @@ fn connect_rejected_token() {
     let error = world.send(connect("octo")).unwrap_err();
     assert_eq!(error["kind"], "rejected");
     assert_eq!(
-        error["status"]["github"],
+        error["status"]["hosts"][0]["github"],
         json!({"kind": "notConnected", "ended": null})
     );
     assert_eq!(world.file(), "");
@@ -199,14 +203,16 @@ fn an_answer_is_read_whole_up_to_8_mib_and_refused_beyond() {
     let user = Reply::user("octo", 1, Some("repo"));
     world.github.answer("gho_octo", user.clone().padded(cap));
     let connected = world.send(connect("octo")).unwrap();
-    assert_eq!(connected["status"]["github"]["login"], "octo");
+    assert_eq!(connected["status"]["hosts"][0]["github"]["login"], "octo");
 
     world.github.answer("gho_octo", user.padded(cap + 1));
-    let error = world.send(json!({"op": "verify"})).unwrap_err();
+    let error = world
+        .send(json!({"op": "verify", "host": "github.com"}))
+        .unwrap_err();
     assert_eq!(error["kind"], "gitHubFailed");
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("too large"), "{message}");
-    assert_eq!(error["status"]["github"]["kind"], "connected");
+    assert_eq!(error["status"]["hosts"][0]["github"]["kind"], "connected");
 }
 
 #[test]
@@ -215,9 +221,14 @@ fn a_refusal_counts_however_long_its_body_is() {
     world.send(connect("octo")).unwrap();
     let refusal = Reply::bad_credentials().padded(8 * 1024 * 1024 + 1);
     world.github.answer("gho_octo", refusal);
-    let error = world.send(json!({"op": "verify"})).unwrap_err();
+    let error = world
+        .send(json!({"op": "verify", "host": "github.com"}))
+        .unwrap_err();
     assert_eq!(error["kind"], "signedOut");
-    assert_eq!(error["status"]["github"]["ended"]["reason"], "revoked");
+    assert_eq!(
+        error["status"]["hosts"][0]["github"]["ended"]["reason"],
+        "revoked"
+    );
 }
 
 #[test]
@@ -239,14 +250,18 @@ fn verify_revoked_forgets() {
     let world = World::new();
     world.send(connect("octo")).unwrap();
     world.github.answer("gho_octo", Reply::bad_credentials());
-    let error = world.send(json!({"op": "verify"})).unwrap_err();
+    let error = world
+        .send(json!({"op": "verify", "host": "github.com"}))
+        .unwrap_err();
     assert_eq!(error["kind"], "signedOut");
     assert_eq!(
-        error["status"]["github"],
+        error["status"]["hosts"][0]["github"],
         json!({"kind": "notConnected", "ended": {"login": "octo", "reason": "revoked"}})
     );
     assert!(!world.file().contains("octo"), "{}", world.file());
-    let again = world.send(json!({"op": "verify"})).unwrap_err();
+    let again = world
+        .send(json!({"op": "verify", "host": "github.com"}))
+        .unwrap_err();
     assert_eq!(again["kind"], "notConnected");
 }
 
@@ -257,11 +272,22 @@ fn verify_refreshes_login_and_access() {
     world
         .github
         .answer("gho_octo", Reply::user("octo-renamed", 1, Some("read:org")));
-    let verified = world.send(json!({"op": "verify"})).unwrap();
-    assert_eq!(verified["status"]["github"]["login"], "octo-renamed");
-    assert_eq!(verified["status"]["github"]["access"], "publicOnly");
+    let verified = world
+        .send(json!({"op": "verify", "host": "github.com"}))
+        .unwrap();
+    assert_eq!(
+        verified["status"]["hosts"][0]["github"]["login"],
+        "octo-renamed"
+    );
+    assert_eq!(
+        verified["status"]["hosts"][0]["github"]["access"],
+        "publicOnly"
+    );
     let restarted = send(&world.restart(), json!({"op": "status"})).unwrap();
-    assert_eq!(restarted["status"]["github"]["login"], "octo-renamed");
+    assert_eq!(
+        restarted["status"]["hosts"][0]["github"]["login"],
+        "octo-renamed"
+    );
 }
 
 #[test]
@@ -276,7 +302,7 @@ fn double_connect_serializes() {
         .collect();
     for click in clicks {
         let reply = click.join().unwrap().unwrap();
-        assert_eq!(reply["status"]["github"]["login"], "octo");
+        assert_eq!(reply["status"]["hosts"][0]["github"]["login"], "octo");
     }
     let tokens = world
         .gh
@@ -296,16 +322,19 @@ fn revision_moves_only_on_change() {
     };
     let first = revision(&world.send(json!({"op": "status"})));
     assert_eq!(revision(&world.send(json!({"op": "status"}))), first);
-    assert_eq!(revision(&world.send(json!({"op": "probeGh"}))), first);
+    assert_eq!(
+        revision(&world.send(json!({"op": "probeGh", "host": "github.com"}))),
+        first
+    );
     let connected = revision(&world.send(connect("octo")));
     assert!(connected > first);
-    let verified = revision(&world.send(json!({"op": "verify"})));
+    let verified = revision(&world.send(json!({"op": "verify", "host": "github.com"})));
     assert_eq!(verified, connected, "nothing changed");
     world
         .github
         .answer("gho_octo", Reply::user("octo-renamed", 1, Some("repo")));
-    let renamed = revision(&world.send(json!({"op": "verify"})));
+    let renamed = revision(&world.send(json!({"op": "verify", "host": "github.com"})));
     assert!(renamed > verified);
-    let disconnected = revision(&world.send(json!({"op": "disconnect"})));
+    let disconnected = revision(&world.send(json!({"op": "disconnect", "host": "github.com"})));
     assert!(disconnected > renamed);
 }

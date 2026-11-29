@@ -5,7 +5,7 @@ mod host;
 mod updater;
 
 use l1_git_core::{Coordinator, ErrorKind, Limits, RepositoryError, Request, Response};
-use l1_git_host::{ClientId, Endpoints, GhChoice, Host, HostConfig, VaultChoice};
+use l1_git_host::{ClientId, Endpoints, GhChoice, HostConfig, Hosts, VaultChoice};
 use std::sync::Arc;
 use tauri::Manager;
 use tauri::webview::PageLoadEvent;
@@ -43,7 +43,7 @@ fn main() {
         .setup(|app| {
             let undo_dir = app.path().app_data_dir()?.join("undo");
             app.manage(Arc::new(Coordinator::new(Limits::default(), undo_dir)));
-            app.manage(Arc::new(Host::new(HostConfig {
+            app.manage(Arc::new(Hosts::new(HostConfig {
                 dir: app.path().app_config_dir()?,
                 vault: VaultChoice::System {
                     service: app.config().identifier.clone(),

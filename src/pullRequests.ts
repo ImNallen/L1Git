@@ -1,5 +1,7 @@
+import { loginOn } from "./domain/host";
 import type { HostProblem, HostStatus } from "./domain/host";
 import type { PullRequestList } from "./domain/pullRequest";
+import { repositoryKey } from "./domain/repository";
 import type { GitHubRepository } from "./domain/repository";
 import type { HostClient } from "./host";
 
@@ -32,17 +34,21 @@ let stamped = 0;
 export const stamp = () => (stamped = Math.max(Date.now(), stamped + 1));
 
 /**
- * Names one sign-in. Two accounts never share a name, so a read that starts and
- * ends under one name was answered for that account. Only the same account
- * signing in twice within a second keeps its name.
+ * Names the sign-ins to every GitHub at once. Two never share a name, so a
+ * read that starts and ends under one name was answered for the account it
+ * asked as. Only the same account signing in twice within a second keeps its
+ * name. Null while no GitHub is signed in to.
  */
 export function signIn(status: HostStatus | null): string | null {
-  return status?.github.kind === "connected"
-    ? `${status.github.login} ${status.github.connectedAt}`
-    : null;
+  const names = (status?.hosts ?? []).flatMap(({ host, github }) =>
+    github.kind === "connected"
+      ? [`${host} ${github.login} ${github.connectedAt}`]
+      : [],
+  );
+  return names.length === 0 ? null : names.join("\n");
 }
 
-function createReads<Request, T>(
+function createReads<Request extends { repository: GitHubRepository }, T>(
   host: HostReader,
   keyOf: (request: Request) => string,
   ask: (request: Request) => Promise<Answered<T>>,
@@ -76,7 +82,9 @@ function createReads<Request, T>(
 
   function refresh(request: Request): Promise<void> {
     const { name, running, look } = current();
-    if (name === null) return Promise.resolve();
+    const status = host.read().status;
+    if (name === null || loginOn(status, request.repository.host) === null)
+      return Promise.resolve();
     const key = keyOf(request);
     const already = running.get(key);
     if (already) return already;
@@ -120,10 +128,6 @@ function createReads<Request, T>(
   };
 }
 
-/** GitHub's names ignore case. */
-const named = ({ owner, repo }: GitHubRepository) =>
-  `${owner}/${repo}`.toLowerCase();
-
 export function createPullRequests(host: HostReader) {
   let met: { problem: HostProblem; name: string } | null = null;
   const hear = (problem: HostProblem | null, name: string) => {
@@ -139,14 +143,14 @@ export function createPullRequests(host: HostReader) {
     lists: createReads(
       host,
       (of: { repository: GitHubRepository; list: PullRequestList }) =>
-        `${named(of.repository)} ${of.list}`,
+        `${repositoryKey(of.repository)} ${of.list}`,
       (of) => host.ask({ op: "pullRequests", ...of }),
       hear,
     ),
     details: createReads(
       host,
       (of: { repository: GitHubRepository; number: number }) =>
-        `${named(of.repository)} ${of.number}`,
+        `${repositoryKey(of.repository)} ${of.number}`,
       (of) => host.ask({ op: "pullRequest", ...of }),
       hear,
     ),

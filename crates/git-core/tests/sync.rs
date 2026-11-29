@@ -290,16 +290,22 @@ fn fast_forwards_the_checked_out_default_branch_after_a_fetch() {
 }
 
 #[test]
-fn names_the_github_repository_that_takes_its_pull_requests() {
+fn names_where_each_remote_is() {
     let world = World::new();
     let coordinator = coordinator(&world);
-    let named = || {
-        let overview = coordinator
+    let places = || {
+        coordinator
             .overview(world.path(), FetchMode::Local)
-            .unwrap();
-        overview
-            .github
-            .map(|github| format!("{}/{}", github.owner, github.repo))
+            .unwrap()
+            .remotes
+            .into_iter()
+            .map(|remote| {
+                let place = remote
+                    .github
+                    .map(|github| format!("{}/{}/{}", github.host, github.owner, github.repo));
+                (remote.name, place)
+            })
+            .collect::<Vec<_>>()
     };
     let point = |remote: &str, url: &str| {
         git(
@@ -307,20 +313,25 @@ fn names_the_github_repository_that_takes_its_pull_requests() {
             &["config", &format!("remote.{remote}.url"), url],
         );
     };
-    assert_eq!(named(), None, "a local path is not on GitHub");
-
-    point("zeta", "https://github.com/zeta/app.git");
-    point("backup", "git@github.com:backup/app.git");
-    assert_eq!(named().as_deref(), Some("backup/app"), "the first by name");
+    assert_eq!(
+        places(),
+        [("origin".to_owned(), None)],
+        "a local path is on no host"
+    );
 
     point("origin", "https://github.com/octo/fork.git");
-    assert_eq!(named().as_deref(), Some("octo/fork"));
-
     point("upstream", "https://gitlab.com/octo/app.git");
-    assert_eq!(named().as_deref(), Some("octo/fork"));
-
-    point("upstream", "ssh://git@github.com/octo/app.git");
-    assert_eq!(named().as_deref(), Some("octo/app"));
+    point("work", "git@GHE.example.com:octo/app.git");
+    let place = |name: &str, place: &str| (name.to_owned(), Some(place.to_owned()));
+    assert_eq!(
+        places(),
+        [
+            place("origin", "github.com/octo/fork"),
+            place("upstream", "gitlab.com/octo/app"),
+            place("work", "ghe.example.com/octo/app"),
+        ],
+        "the webview picks which one takes pull requests"
+    );
 }
 
 #[test]

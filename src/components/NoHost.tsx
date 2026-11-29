@@ -1,11 +1,11 @@
-import type { HostStatus } from "../domain/host";
+import type { GitHubHost } from "../domain/host";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
 type Ended = NonNullable<
-  Extract<HostStatus["github"], { kind: "notConnected" }>["ended"]
+  Extract<GitHubHost["github"], { kind: "notConnected" }>["ended"]
 >;
 
-function endedText({ login, reason }: Ended) {
+export function endedText({ login, reason }: Ended) {
   const account = login === null ? "" : ` for @${login}`;
   switch (reason) {
     case "revoked":

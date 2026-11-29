@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
@@ -10,15 +11,37 @@ use crate::device::Session;
 use crate::github::{Account, ApiBase, Login, Verified};
 use crate::vault::keychain;
 use crate::wire::{
-    Access, ConnectionView, EndReason, Ended, ErrorKind, Failure, GitHubStatus, KeychainProblem,
-    Method, Status,
+    Access, ConnectionView, EndReason, Ended, ErrorKind, Failure, GitHubStatus, HostStatus,
+    KeychainProblem, Method,
 };
 
 pub(crate) struct State {
-    pub(crate) revision: u64,
     pub(crate) saved: Saved,
     pub(crate) ended: Option<Ended>,
     pub(crate) device: Option<Session>,
+    /// Removed from Hosts, so nothing is to be saved for it again.
+    pub(crate) retired: bool,
+}
+
+/// One count for every GitHub, so `Status.revision` grows with a change to
+/// any of them, and with adding or removing one. It starts at the clock, so a
+/// restart never goes back.
+pub(crate) struct Revision(AtomicU64);
+
+impl Revision {
+    pub(crate) fn new() -> Revision {
+        Revision(AtomicU64::new(unix_millis()))
+    }
+
+    pub(crate) fn get(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// After the change it counts, so a status read at the old count never
+    /// misses it.
+    pub(crate) fn bump(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -122,7 +145,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> HostStatus {
         let state = self.lock();
         let github = match state.saved.get(self.endpoints.api()) {
             Some(connection) => GitHubStatus::Connected(ConnectionView {
@@ -136,8 +159,10 @@ impl Host {
                 ended: state.ended.clone(),
             },
         };
-        Status {
-            revision: state.revision,
+        HostStatus {
+            host: self.name.to_string(),
+            web: self.endpoints.web().to_string(),
+            enterprise: self.enterprise,
             github,
             device_sign_in: self.client_id.is_some(),
             device_code: state
@@ -157,11 +182,20 @@ impl Host {
         let mut state = self.lock();
         state.saved = saved;
         state.ended = ended;
-        state.revision += 1;
+        self.revision.bump();
         Ok(())
     }
 
     pub(crate) fn commit(&self, writer: &WriteLock<'_>, verified: Verified) -> Result<(), Failure> {
+        if self.lock().retired {
+            return Err(Failure::new(
+                ErrorKind::UnknownHost,
+                format!(
+                    "{} was removed from Hosts, so L1 Git kept no sign-in for it.",
+                    self.name
+                ),
+            ));
+        }
         let api = self.endpoints.api();
         let mut saved = self.lock().saved.clone();
         let previous = saved.get(api).map(|connection| connection.generation);
@@ -214,7 +248,30 @@ impl Host {
             login: Some(login),
             reason,
         });
-        state.revision += 1;
+        self.revision.bump();
+    }
+
+    /// Signs out and keeps nothing for this GitHub again. `before` runs while
+    /// no sign-in can land, and the host stays listed when either fails. A
+    /// host that was never signed in leaves even when the keychain cannot be
+    /// opened, so a mistyped server can always be removed.
+    pub(crate) fn retire(
+        &self,
+        before: impl FnOnce() -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let writer = self.lock_writes();
+        let signed_in = self.lock().saved.get(self.endpoints.api()).is_some();
+        match self.disconnect_and_clear_slot(&writer) {
+            Err(failure) if signed_in || !matches!(failure.kind, ErrorKind::Keychain { .. }) => {
+                return Err(failure);
+            }
+            _ => {}
+        }
+        before()?;
+        let mut state = self.lock();
+        state.retired = true;
+        state.device = None;
+        Ok(())
     }
 
     pub(crate) fn refresh(

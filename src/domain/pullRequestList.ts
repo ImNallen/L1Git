@@ -1,11 +1,14 @@
 import type { OverviewView } from "../overview";
 import type { Read } from "../pullRequests";
-import type { HostProblem } from "./host";
+import { hostNames, loginOn, repositoryWeb } from "./host";
+import type { HostProblem, HostStatus } from "./host";
+import { pullRepository } from "./openPull";
 import type {
   PullRequestList,
   PullRequests,
   PullRequestSummary,
 } from "./pullRequest";
+import { repositoryKey } from "./repository";
 import type { GitHubRepository, RepositoryRoot } from "./repository";
 import { distinctNames } from "./repositoryNames";
 import { normalizeSearch } from "./search";
@@ -17,52 +20,68 @@ export type ListedRepository = {
   /** That repository's. */
   root: RepositoryRoot;
   github: GitHubRepository;
+  /** Where its pages are on its GitHub, with a trailing slash. */
+  web: string;
 };
 
 export type SavedRepositories = {
+  /** On a GitHub L1 Git is signed in to. */
   listed: readonly ListedRepository[];
-  /** How many saved repositories aren't on GitHub. */
+  /** On a GitHub in Hosts that L1 Git isn't signed in to. */
+  signedOut: readonly ListedRepository[];
+  /** How many saved repositories aren't on a GitHub in Hosts. */
   elsewhere: number;
-  /** Whether some saved repository has not said yet where it is. */
+  /** Whether some saved repository, or Hosts, has not said yet where it is. */
   opening: boolean;
 };
 
 export function savedRepositories(
   entries: readonly { root: RepositoryRoot; name: string }[],
   { roots, repositories }: Pick<OverviewView, "roots" | "repositories">,
+  status: HostStatus | null,
 ): SavedRepositories {
   const suffixes = distinctNames(entries);
   const listed = new Map<string, ListedRepository>();
+  const signedOut = new Map<string, ListedRepository>();
   let elsewhere = 0;
-  let opening = false;
+  let opening = status === null;
   for (const { root, name } of entries) {
     const state = roots.get(root);
     if (state === undefined || state.kind === "opening") opening = true;
-    if (state?.kind !== "open") continue;
-    const github = repositories.find(
+    if (state?.kind !== "open" || status === null) continue;
+    const remotes = repositories.find(
       ({ commonDir }) => commonDir === state.commonDir,
-    )?.overview.github;
-    if (!github) {
+    )?.overview.remotes;
+    const github = remotes && pullRepository(remotes, hostNames(status));
+    const web = github && repositoryWeb(status, github);
+    if (!github || !web) {
       elsewhere += 1;
       continue;
     }
-    const key = `${github.owner}/${github.repo}`.toLowerCase();
+    const key = repositoryKey(github);
+    const into = loginOn(status, github.host) === null ? signedOut : listed;
     const suffix = suffixes.get(root);
-    if (!listed.has(key))
-      listed.set(key, {
+    if (!into.has(key))
+      into.set(key, {
         key,
         name: suffix ? `${name} ${suffix}` : name,
         root,
         github,
+        web,
       });
   }
-  return { listed: [...listed.values()], elsewhere, opening };
+  return {
+    listed: [...listed.values()],
+    signedOut: [...signedOut.values()],
+    elsewhere,
+    opening,
+  };
 }
 
 export const pullRequestUrl = (
-  { owner, repo }: GitHubRepository,
+  { web }: Pick<ListedRepository, "web">,
   number: number,
-) => `https://github.com/${owner}/${repo}/pull/${number}`;
+) => `${web}pull/${number}`;
 
 export const authorName = ({ author }: Pick<PullRequestSummary, "author">) =>
   author ?? "ghost";
@@ -532,6 +551,11 @@ export const elsewhereText = (count: number) =>
   count === 1
     ? "1 saved repository isn't on GitHub."
     : `${count.toLocaleString()} saved repositories aren't on GitHub.`;
+
+export const signedOutText = (count: number) =>
+  count === 1
+    ? "1 saved repository is on a GitHub L1 Git isn't signed in to."
+    : `${count.toLocaleString()} saved repositories are on a GitHub L1 Git isn't signed in to.`;
 
 const withheld = (problem: HostProblem) =>
   problem.kind === "notFound" ||

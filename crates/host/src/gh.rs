@@ -13,7 +13,6 @@ use crate::process::{self, RunError};
 use crate::vault::Token;
 use crate::wire::{Access, ErrorKind, Failure, GhProbe};
 
-const HOSTNAME: &str = "github.com";
 /// `auth status` checks each token with GitHub, so it gets network time.
 const PROBE_DEADLINE: Duration = Duration::from_secs(20);
 /// `auth token` is local, but gh's keyring read may wait on a system prompt.
@@ -21,15 +20,20 @@ const TOKEN_DEADLINE: Duration = Duration::from_secs(30);
 const OUTPUT_CAP: usize = 64 * 1024;
 const EXE: &str = if cfg!(windows) { "gh.exe" } else { "gh" };
 
-pub(crate) struct Gh(GhChoice);
+/// The GitHub CLI, asked about one GitHub: `hostname` is the name gh keeps
+/// its sign-in under, with a port that is not 443.
+pub(crate) struct Gh {
+    choice: GhChoice,
+    hostname: String,
+}
 
 impl Gh {
-    pub(crate) fn new(choice: GhChoice) -> Gh {
-        Gh(choice)
+    pub(crate) fn new(choice: GhChoice, hostname: String) -> Gh {
+        Gh { choice, hostname }
     }
 
     fn locate(&self) -> Option<PathBuf> {
-        match &self.0 {
+        match &self.choice {
             GhChoice::At(path) => path.is_file().then(|| path.clone()),
             GhChoice::Search => locate_in(env::var_os("PATH").as_deref(), &known_dirs(), |path| {
                 path.is_file()
@@ -42,10 +46,17 @@ impl Gh {
             return GhProbe::Missing;
         };
         let mut command = command(&path);
-        command.args(["auth", "status", "--hostname", HOSTNAME, "--json", "hosts"]);
+        command.args([
+            "auth",
+            "status",
+            "--hostname",
+            &self.hostname,
+            "--json",
+            "hosts",
+        ]);
         let failed = |detail: String| GhProbe::Failed { detail };
         match process::run(command, PROBE_DEADLINE, OUTPUT_CAP) {
-            Ok(ran) => parse_status(&ran.stdout, &ran.stderr_tail, &path),
+            Ok(ran) => parse_status(&ran.stdout, &ran.stderr_tail, &path, &self.hostname),
             Err(RunError::NotFound) => GhProbe::Missing,
             Err(RunError::TimedOut) => {
                 failed("The GitHub CLI did not answer within 20 seconds.".to_owned())
@@ -80,7 +91,7 @@ impl Gh {
             "auth",
             "token",
             "--hostname",
-            HOSTNAME,
+            &self.hostname,
             "--user",
             login.as_str(),
         ]);
@@ -108,8 +119,8 @@ impl Gh {
                 Failure::new(
                     ErrorKind::GhSignedOut,
                     format!(
-                        "The GitHub CLI is no longer signed in to github.com as {}. Run gh auth login, then try again.",
-                        login
+                        "The GitHub CLI is no longer signed in to {} as {}. Run gh auth login --hostname {}, then try again.",
+                        self.hostname, login, self.hostname
                     ),
                 )
             } else {
@@ -219,7 +230,7 @@ struct Account {
 }
 
 /// Trusts stdout, not the exit code: `--json` exits 0 even when signed out.
-fn parse_status(stdout: &[u8], stderr: &str, path: &Path) -> GhProbe {
+fn parse_status(stdout: &[u8], stderr: &str, path: &Path, hostname: &str) -> GhProbe {
     let Ok(report) = serde_json::from_slice::<Report>(stdout) else {
         return if stderr.contains("unknown flag") {
             GhProbe::Outdated
@@ -233,7 +244,7 @@ fn parse_status(stdout: &[u8], stderr: &str, path: &Path) -> GhProbe {
     };
     let Some(account) = report
         .hosts
-        .get(HOSTNAME)
+        .get(hostname)
         .into_iter()
         .flatten()
         .find(|account| account.active && !from_environment(&account.token_source))
@@ -310,7 +321,12 @@ mod tests {
     use super::*;
 
     fn probe(stdout: &str, stderr: &str) -> GhProbe {
-        parse_status(stdout.as_bytes(), stderr, Path::new("/opt/homebrew/bin/gh"))
+        parse_status(
+            stdout.as_bytes(),
+            stderr,
+            Path::new("/opt/homebrew/bin/gh"),
+            "github.com",
+        )
     }
 
     fn recorded(name: &str) -> GhProbe {
@@ -398,6 +414,30 @@ mod tests {
             GhProbe::SignedOut,
             "a valid environment token still names its account, and is still not offered"
         );
+    }
+
+    #[test]
+    fn status_reads_only_the_asked_hosts_accounts() {
+        let account = |host: &str, login: &str| {
+            format!(
+                r#"[{{"state":"success","active":true,"host":"{host}","login":"{login}","tokenSource":"keyring","scopes":"repo"}}]"#
+            )
+        };
+        let stdout = format!(
+            r#"{{"hosts":{{"github.com":{},"ghe.example.com:8443":{}}}}}"#,
+            account("github.com", "octo"),
+            account("ghe.example.com:8443", "hubot")
+        );
+        let at = |hostname: &str| {
+            parse_status(stdout.as_bytes(), "", Path::new("/usr/bin/gh"), hostname)
+        };
+        assert!(
+            matches!(at("github.com"), GhProbe::Ready { login, .. } if login.as_str() == "octo")
+        );
+        assert!(
+            matches!(at("ghe.example.com:8443"), GhProbe::Ready { login, .. } if login.as_str() == "hubot")
+        );
+        assert_eq!(at("ghe.example.com"), GhProbe::SignedOut);
     }
 
     #[test]

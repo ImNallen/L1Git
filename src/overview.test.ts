@@ -59,7 +59,7 @@ function overview(
     root: path,
     commonDir,
     name: path.split("/").at(-1),
-    github: null,
+    remotes: [],
     branches,
     fetch:
       fetch === null

@@ -55,6 +55,7 @@ fn git(path: &Path, args: &[&str]) -> String {
 fn key() -> PullKey {
     PullKey {
         github: GitHubRepository {
+            host: "github.com".into(),
             owner: "octo".into(),
             repo: "app".into(),
         },

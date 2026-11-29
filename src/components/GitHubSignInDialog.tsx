@@ -1,11 +1,29 @@
 import { useEffect, useEffectEvent, useId, useState } from "react";
 import { GitPullRequest, LoaderCircle } from "lucide-react";
-import type { GhProbe, HostStatus } from "../domain/host";
-import type { Host } from "../host";
+import type { GhProbe, GitHubHost } from "../domain/host";
+import type { SignIn } from "../host";
 import { DialogHeader, PathList, useModalDialog } from "./Dialog";
 import { githubPromise } from "./githubPromise";
 
-function Guidance({ probe }: { probe: Exclude<GhProbe, { kind: "ready" }> }) {
+/** The name gh keeps a server's sign-in under: its host, and a port that is
+ * not 443. github.com is gh's own default. */
+function ghHostname(status: Pick<GitHubHost, "host" | "web">) {
+  return status.host === "github.com" ? null : new URL(status.web).host;
+}
+
+const flag = (hostname: string | null) =>
+  hostname === null ? "" : ` --hostname ${hostname}`;
+
+function Guidance({
+  probe,
+  hostname,
+  name,
+}: {
+  probe: Exclude<GhProbe, { kind: "ready" }>;
+  hostname: string | null;
+  name: string;
+}) {
+  const login = <code>gh auth login{flag(hostname)}</code>;
   switch (probe.kind) {
     case "missing":
       return (
@@ -14,7 +32,7 @@ function Guidance({ probe }: { probe: Exclude<GhProbe, { kind: "ready" }> }) {
           <a href="https://cli.github.com" target="_blank" rel="noreferrer">
             cli.github.com
           </a>
-          , run <code>gh auth login</code> in a terminal, then check again.
+          , run {login} in a terminal, then check again.
         </p>
       );
     case "outdated":
@@ -27,16 +45,15 @@ function Guidance({ probe }: { probe: Exclude<GhProbe, { kind: "ready" }> }) {
     case "signedOut":
       return (
         <p>
-          The GitHub CLI isn't signed in to github.com. Run{" "}
-          <code>gh auth login</code> in a terminal, then check again.
+          The GitHub CLI isn't signed in to {name}. Run {login} in a terminal,
+          then check again.
         </p>
       );
     case "broken":
       return (
         <p>
           The GitHub CLI's sign-in for @{probe.login} no longer works. Run{" "}
-          <code>gh auth login</code> in a terminal to sign in again, then check
-          again.
+          {login} in a terminal to sign in again, then check again.
         </p>
       );
     case "failed":
@@ -50,7 +67,7 @@ function Guidance({ probe }: { probe: Exclude<GhProbe, { kind: "ready" }> }) {
   }
 }
 
-type Prompt = NonNullable<HostStatus["deviceCode"]>;
+type Prompt = NonNullable<GitHubHost["deviceCode"]>;
 
 function expiresIn(ms: number) {
   const minutes = Math.ceil(ms / 60_000);
@@ -95,42 +112,45 @@ function DeviceCode({ prompt }: { prompt: Prompt }) {
 }
 
 export function GitHubSignInDialog({
-  host,
+  signIn,
   onClose,
 }: {
-  host: Host;
+  signIn: SignIn;
   onClose: () => void;
 }) {
   const titleId = useId();
   const { ref, close, onCancel } = useModalDialog(
     () => {
-      host.dismiss();
+      signIn.dismiss();
       onClose();
     },
-    () => void host.probeGh(),
+    () => void signIn.probeGh(),
   );
-  const connected = host.status?.github.kind === "connected";
+  const { status } = signIn;
+  const connected = status?.github.kind === "connected";
   const closeConnected = useEffectEvent(close);
   useEffect(() => {
     if (connected) closeConnected();
   }, [connected]);
-  const { cancelDevice } = host;
+  const { cancelDevice } = signIn;
   useEffect(() => () => void cancelDevice(), [cancelDevice]);
-  const looking = host.busy === "probeGh";
-  const probe = looking ? null : host.probe;
-  const connecting = host.busy === "connectGh";
-  const prompt = host.status?.deviceCode ?? null;
+  const looking = signIn.busy === "probeGh";
+  const probe = looking ? null : signIn.probe;
+  const connecting = signIn.busy === "connectGh";
+  const prompt = status?.deviceCode ?? null;
+  const hostname = status && ghHostname(status);
+  const name = status?.enterprise ? signIn.host : "GitHub";
   const browser =
-    host.status?.deviceSignIn === true &&
-    (probe !== null || host.problem !== null);
+    status?.deviceSignIn === true &&
+    (probe !== null || signIn.problem !== null);
   const startBrowser = (className: string, label: string) => (
     <button
       type="button"
       className={className}
-      disabled={host.busy === "deviceStart"}
-      onClick={() => void host.startDevice()}
+      disabled={signIn.busy === "deviceStart"}
+      onClick={() => void signIn.startDevice()}
     >
-      {host.busy === "deviceStart" && (
+      {signIn.busy === "deviceStart" && (
         <LoaderCircle size={14} className="spin" />
       )}
       {label}
@@ -150,14 +170,14 @@ export function GitHubSignInDialog({
       <DialogHeader
         icon={<GitPullRequest size={20} />}
         titleId={titleId}
-        title="Sign in to GitHub"
-        closeLabel="Close GitHub sign-in"
+        title={`Sign in to ${name}`}
+        closeLabel={`Close ${name} sign-in`}
         onClose={close}
       />
       {prompt ? (
         <DeviceCode prompt={prompt} />
       ) : probe === null ? (
-        !host.problem && (
+        !signIn.problem && (
           <p role="status">
             <LoaderCircle size={14} className="spin" /> Looking for the GitHub
             CLI…
@@ -174,17 +194,22 @@ export function GitHubSignInDialog({
           {probe.access === "publicOnly" && (
             <p>
               This sign-in covers public repositories only. To add private ones,
-              cancel, run <code>gh auth refresh -h github.com -s repo</code> in
-              a terminal, then sign in again.
+              cancel, run{" "}
+              <code>gh auth refresh -h {hostname ?? "github.com"} -s repo</code>{" "}
+              in a terminal, then sign in again.
             </p>
           )}
         </>
       ) : (
-        <Guidance probe={probe} />
+        <Guidance
+          probe={probe}
+          hostname={hostname ?? null}
+          name={signIn.host}
+        />
       )}
-      {host.problem && (
+      {signIn.problem && (
         <p className="error-message" role="alert">
-          {host.problem}
+          {signIn.problem}
         </p>
       )}
       <div className="dialog-actions">
@@ -205,14 +230,14 @@ export function GitHubSignInDialog({
             target="_blank"
             rel="noreferrer"
           >
-            Open GitHub
+            Open {name}
           </a>
         ) : probe?.kind === "ready" ? (
           <button
             type="button"
             className="button primary"
             disabled={connecting}
-            onClick={() => void host.connectGh(probe.login)}
+            onClick={() => void signIn.connectGh(probe.login)}
           >
             {connecting && <LoaderCircle size={14} className="spin" />}
             Sign in as @{probe.login}
@@ -223,7 +248,7 @@ export function GitHubSignInDialog({
               type="button"
               className={`button ${browser ? "secondary" : "primary"}`}
               disabled={looking}
-              onClick={() => void host.probeGh()}
+              onClick={() => void signIn.probeGh()}
             >
               Check again
             </button>

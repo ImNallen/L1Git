@@ -520,7 +520,7 @@ it("sends a range's reads and its fetch and validates their answers", async () =
     context: "whole",
   });
 
-  const github = { owner: "octo", repo: "app" };
+  const github = { host: "github.com", owner: "octo", repo: "app" };
   for (const data of [
     { kind: "done" },
     { kind: "noRemote" },
@@ -587,7 +587,10 @@ it("sends Try it locally's review, create, and remove and validates their answer
 it("sends a pull request's copy requests and validates their answers", async () => {
   const { pullCheckout, removePullRequest, tryPullRequest, updatePullRequest } =
     await load(true);
-  const pull = { github: { owner: "octo", repo: "l1git" }, number: 7 };
+  const pull = {
+    github: { host: "github.com", owner: "octo", repo: "l1git" },
+    number: 7,
+  };
   const head = {
     reference: localRefSchema.parse("refs/heads/feat/x"),
     oid,

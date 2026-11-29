@@ -24,7 +24,7 @@ const overview = overviewSchema.parse({
   root: main,
   commonDir: common,
   name: "main",
-  github: null,
+  remotes: [],
   branches: [],
   fetch: null,
 });
