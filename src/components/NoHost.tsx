@@ -5,7 +5,7 @@ type Ended = NonNullable<
   Extract<GitHubHost["github"], { kind: "notConnected" }>["ended"]
 >;
 
-function endedText({ login, reason }: Ended) {
+export function endedText({ login, reason }: Ended) {
   const account = login === null ? "" : ` for @${login}`;
   switch (reason) {
     case "revoked":

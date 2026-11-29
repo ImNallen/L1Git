@@ -1,14 +1,15 @@
 import { useState } from "react";
-import { LoaderCircle, Unplug } from "lucide-react";
+import { LoaderCircle, Server, Unplug } from "lucide-react";
 import { githubCom } from "../domain/host";
-import type { Access } from "../domain/host";
+import type { Access, GitHubHost } from "../domain/host";
 import { signInTo } from "../host";
 import type { Host, SignIn } from "../host";
 import { settingsDestinations } from "../settingsSearch";
+import { AddServerDialog } from "./AddServerDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { GitHubSignInDialog } from "./GitHubSignInDialog";
 import { githubPromise } from "./githubPromise";
-import { NoHost } from "./NoHost";
+import { NoHost, endedText } from "./NoHost";
 
 const access: Record<Access, string> = {
   private: "Private and public repositories.",
@@ -16,22 +17,63 @@ const access: Record<Access, string> = {
   perRepository: "The repositories this token allows.",
 };
 
+/** How a server that isn't signed in to stands. */
+function signedOutText({ github, deviceCode, host }: GitHubHost) {
+  if (deviceCode) return `Waiting for the code to be entered on ${host}.`;
+  if (github.kind === "notConnected" && github.ended)
+    return endedText(github.ended);
+  return "Not signed in.";
+}
+
 /** One GitHub's sign-in: who L1 Git is signed in as there, and the steps to
- * change it. */
+ * change it. A server can be removed too. */
 function HostSignIn({ signIn }: { signIn: SignIn }) {
   const [signingIn, setSigningIn] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [accepted, setAccepted] = useState(false);
-  const github = signIn.status?.github;
+  const { status } = signIn;
+  const github = status?.github;
+  const server = status?.enterprise === true;
+  const remove = server && (
+    <button
+      type="button"
+      className="button secondary"
+      disabled={signIn.busy !== null}
+      onClick={() => setRemoving(true)}
+    >
+      Remove
+    </button>
+  );
   return (
     <>
       {github === undefined ? (
         <p className="settings-description" role="status">
           Checking the GitHub connection…
         </p>
-      ) : github.kind === "notConnected" ? (
+      ) : github.kind === "notConnected" && !server ? (
         <NoHost ended={github.ended} onSignIn={() => setSigningIn(true)} />
-      ) : (
+      ) : github.kind === "notConnected" && status ? (
+        <div className="settings-row-group">
+          <div className="settings-row">
+            <div>
+              <h3>{signIn.host}</h3>
+              <p>{signedOutText(status)}</p>
+            </div>
+            <div className="update-actions">
+              <button
+                type="button"
+                className="button primary"
+                disabled={signIn.busy !== null}
+                onClick={() => setSigningIn(true)}
+              >
+                Sign in
+              </button>
+              {remove}
+            </div>
+          </div>
+        </div>
+      ) : github.kind === "connected" ? (
         <div className="settings-row-group">
           <div className="settings-row">
             <div>
@@ -66,10 +108,11 @@ function HostSignIn({ signIn }: { signIn: SignIn }) {
               >
                 Disconnect
               </button>
+              {remove}
             </div>
           </div>
         </div>
-      )}
+      ) : null}
       {signIn.problem && !signingIn && (
         <p className="settings-error" role="alert">
           {signIn.problem}
@@ -106,11 +149,29 @@ function HostSignIn({ signIn }: { signIn: SignIn }) {
           )}
         </ConfirmDialog>
       )}
+      {removing && (
+        <ConfirmDialog
+          icon={Server}
+          title={`Remove ${signIn.host}?`}
+          closeLabel="Close remove server"
+          confirm="Remove"
+          onConfirm={() => void signIn.remove()}
+          onClose={() => setRemoving(false)}
+        >
+          <p>
+            L1 Git will sign out of {signIn.host}, delete its sign-in from the
+            system keychain, and forget the drafts you wrote there. The GitHub
+            CLI stays signed in.
+          </p>
+        </ConfirmDialog>
+      )}
     </>
   );
 }
 
 export function HostsSettings({ host }: { host: Host }) {
+  const [adding, setAdding] = useState(false);
+  const servers = host.status?.hosts.filter(({ enterprise }) => enterprise);
   return (
     <section className="settings-page" aria-labelledby="hosts-heading">
       <div className="settings-content">
@@ -132,7 +193,35 @@ export function HostsSettings({ host }: { host: Host }) {
           </div>
           <p className="settings-description">{githubPromise}</p>
         </section>
+        {servers && (
+          <section
+            className="general-settings-group"
+            aria-labelledby="hosts-servers-heading"
+          >
+            <h2 id="hosts-servers-heading" className="general-settings-title">
+              GitHub Enterprise Server
+            </h2>
+            {servers.map(({ host: name }) => (
+              <HostSignIn key={name} signIn={signInTo(host, name)} />
+            ))}
+            <div className="update-actions">
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => setAdding(true)}
+              >
+                Add GitHub Enterprise Server
+              </button>
+            </div>
+          </section>
+        )}
       </div>
+      {adding && (
+        <AddServerDialog
+          onAdd={host.addHost}
+          onClose={() => setAdding(false)}
+        />
+      )}
     </section>
   );
 }
