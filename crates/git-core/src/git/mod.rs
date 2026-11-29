@@ -129,6 +129,9 @@ pub(crate) enum LocalRead {
     BranchMerged,
     WorktreeReview,
     PullCheckout,
+    /// What the repository watcher reads: where a worktree's Git dirs are,
+    /// which changed paths Git ignores, and on Linux which folders it ignores.
+    Watch,
 }
 
 impl LocalRead {
@@ -144,7 +147,8 @@ impl LocalRead {
             | Self::WorktreePatch
             | Self::BranchMerged
             | Self::WorktreeReview
-            | Self::PullCheckout => 30,
+            | Self::PullCheckout
+            | Self::Watch => 30,
             Self::CommitDetail | Self::FilePatch => 20,
             Self::RangeFiles
             | Self::RangePatches
@@ -177,6 +181,7 @@ impl LocalRead {
             Self::BranchMerged => "whether the branch is merged",
             Self::WorktreeReview => "what the new worktree would check out",
             Self::PullCheckout => "the pull request's local copy",
+            Self::Watch => "what to watch for outside changes",
         }
     }
 }
@@ -408,6 +413,23 @@ fn whole(ran: Ran<Capped>) -> Result<Exit, RepositoryError> {
 
 pub(crate) fn run(path: &Path, args: &[&str], deadline: Deadline) -> Result<Exit, RepositoryError> {
     whole(execute(command(path, args), deadline, None, None, None)?)
+}
+
+/// `run` with `input` on stdin, stopping Git once `stop` turns true.
+pub(crate) fn run_until(
+    path: &Path,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    deadline: Deadline,
+    stop: &dyn Fn() -> bool,
+) -> Result<Exit, RepositoryError> {
+    whole(execute(
+        command(path, args),
+        deadline,
+        input,
+        None,
+        Some(stop),
+    )?)
 }
 
 pub(crate) fn run_objects(

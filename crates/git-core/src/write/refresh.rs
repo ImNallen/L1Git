@@ -37,8 +37,13 @@ fn refresh(
         return Ok(());
     }
     let repo = Repo::open(root, deadline.reads())?;
+    // The watcher knows each worktree by its canonical git dir.
+    let git_dir = repo
+        .git_dir
+        .canonicalize()
+        .unwrap_or_else(|_| repo.git_dir.clone());
     writers
-        .unless_busy(&repo.common_dir, |wanted| {
+        .unless_busy(&repo.common_dir, &git_dir, |wanted| {
             RefreshTxn::begin(&repo, deadline.renewed())?.refresh(wanted)
         })
         .unwrap_or(Ok(()))

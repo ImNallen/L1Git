@@ -574,6 +574,25 @@ impl Coordinator {
         })
     }
 
+    /// `merge_locked` for a read: it waits for the gate and the write lock the
+    /// same way, so it sees no fetch or write half done, but the watcher does
+    /// not count it as L1 Git's own change to the repository.
+    fn merge_read<T>(
+        &self,
+        path: &str,
+        write: LocalWrite,
+        work: impl FnOnce(&Repo, WriteDeadline) -> Result<T, RepositoryError>,
+    ) -> Result<T, RepositoryError> {
+        let deadline = self.write_deadline(write);
+        let repo = Repo::open(path, deadline.reads())?;
+        self.read_under_gate(&repo.common_dir, || {
+            self.read_under_write_lock(&repo.common_dir, || {
+                let _base = LockedStore::lock(self.undo_dir(), &repo.common_dir, deadline.reads())?;
+                work(&repo, deadline.renewed())
+            })
+        })
+    }
+
     pub(crate) fn guard_merge_refs<T>(
         &self,
         path: &Path,
@@ -596,7 +615,7 @@ impl Coordinator {
         path: &str,
         selection: &MergeSelection,
     ) -> Result<MergeReview, RepositoryError> {
-        self.merge_locked(path, LocalWrite::MergeStart, |repo, _, deadline| {
+        self.merge_read(path, LocalWrite::MergeStart, |repo, deadline| {
             let record = reconcile(repo, deadline)?;
             if state(repo, record.as_ref(), deadline)? != MergeState::Idle {
                 return Err(refused(
@@ -608,10 +627,10 @@ impl Coordinator {
     }
 
     pub fn merge_state(&self, path: &str) -> Result<MergeState, RepositoryError> {
-        self.merge_locked(
+        self.merge_read(
             path,
             LocalWrite::MergeStart,
-            |repo, _, deadline| match reconcile(repo, deadline) {
+            |repo, deadline| match reconcile(repo, deadline) {
                 Ok(record) => state(repo, record.as_ref(), deadline),
                 Err(error) => Ok(MergeState::Attention {
                     session: None,
@@ -629,7 +648,7 @@ impl Coordinator {
         path: &str,
         of: &ReplayOf,
     ) -> Result<ReplayReview, RepositoryError> {
-        self.merge_locked(path, LocalWrite::ReplayStart, |repo, _, deadline| {
+        self.merge_read(path, LocalWrite::ReplayStart, |repo, deadline| {
             if let Some(record) = reconcile(repo, deadline)?
                 && !matches!(record.phase, SessionPhase::Closed { .. })
             {

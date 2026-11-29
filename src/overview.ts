@@ -123,7 +123,8 @@ export type OverviewStore = {
   refreshLocal(commonDir: RepositoryRoot): Promise<void>;
   push(root: RepositoryRoot, intent: PushIntent): Promise<PushResult | null>;
   invalidatePush(commonDir: RepositoryRoot): void;
-  probe(): void;
+  /** Probes every tracked root, or only the roots of `commonDir`. */
+  probe(commonDir?: RepositoryRoot): void;
   observe(root: RepositoryRoot, state: MergeState): void;
 };
 
@@ -731,7 +732,7 @@ export function createOverviewStore(deps: OverviewDeps): OverviewStore {
         else missedTick = true;
       }, minutes * 60_000);
     },
-    probe: () => probeRoots(),
+    probe: (commonDir) => probeRoots(commonDir),
     observe(root, state) {
       if (roots.get(root)?.kind !== "open") return;
       const probe = probeOf(state, operations.get(root));

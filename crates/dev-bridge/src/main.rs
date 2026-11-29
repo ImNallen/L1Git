@@ -1,4 +1,7 @@
-use l1_git_core::{Coordinator, Limits, run};
+mod changes;
+
+use changes::{Changes, ChangesRequest};
+use l1_git_core::{Coordinator, Limits, Watch, WatchRequest, run};
 use l1_git_host::{ClientId, Endpoints, GhChoice, HostConfig, Hosts, VaultChoice};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -27,19 +30,35 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Err(_) => coordinator,
     };
     let coordinator = Arc::new(coordinator);
-    let host = Arc::new(Hosts::new(host_config()?));
+    let changes = Arc::new(Changes::default());
+    let kept = Arc::clone(&changes);
+    let watch = Arc::new(Watch::new(Arc::clone(&coordinator), move |change| {
+        kept.push(change);
+    }));
+    let bridge = Arc::new(Bridge {
+        coordinator,
+        host: Arc::new(Hosts::new(host_config()?)),
+        watch,
+        changes,
+    });
     let server = Server::http((std::net::Ipv4Addr::LOCALHOST, port))?;
     eprintln!("L1 Git development bridge on http://127.0.0.1:{port}");
     for request in server.incoming_requests() {
-        let (origins, coordinator, host) = (
-            Arc::clone(&origins),
-            Arc::clone(&coordinator),
-            Arc::clone(&host),
-        );
-        thread::spawn(move || handle(request, &origins, &coordinator, &host));
+        let (origins, bridge) = (Arc::clone(&origins), Arc::clone(&bridge));
+        thread::spawn(move || handle(request, &origins, &bridge));
     }
     Ok(())
 }
+
+struct Bridge {
+    coordinator: Arc<Coordinator>,
+    host: Arc<Hosts>,
+    watch: Arc<Watch>,
+    changes: Arc<Changes>,
+}
+
+/// How long `/api/changes` holds a request that has nothing new.
+const LONG_POLL: Duration = Duration::from_secs(25);
 
 fn host_config() -> Result<HostConfig, String> {
     Ok(HostConfig {
@@ -61,7 +80,7 @@ fn host_config() -> Result<HostConfig, String> {
     })
 }
 
-fn handle(mut request: Request, origins: &[String], coordinator: &Coordinator, host: &Hosts) {
+fn handle(mut request: Request, origins: &[String], bridge: &Bridge) {
     let origin = header(&request, "Origin");
     let content_type = header(&request, "Content-Type");
     if request.method() != &Method::Post
@@ -100,8 +119,17 @@ fn handle(mut request: Request, origins: &[String], coordinator: &Coordinator, h
         return;
     }
     match request.url() {
-        "/api/run" => serve(request, &bytes, |input| run(coordinator, input)),
-        "/api/host" => serve(request, &bytes, |input| l1_git_host::run(host, input)),
+        "/api/run" => serve(request, &bytes, |input| run(&bridge.coordinator, input)),
+        "/api/host" => serve(request, &bytes, |input| {
+            l1_git_host::run(&bridge.host, input)
+        }),
+        "/api/watch" => serve(request, &bytes, |input: WatchRequest| {
+            bridge.watch.set(input.roots);
+            Ok::<_, ()>(json!({}))
+        }),
+        "/api/changes" => serve(request, &bytes, |input: ChangesRequest| {
+            Ok::<_, ()>(bridge.changes.after(input.after, LONG_POLL))
+        }),
         _ => respond(request, 404, json!({"error": "Unknown route."})),
     }
 }

@@ -801,6 +801,23 @@ describe("overview store", () => {
       });
     });
 
+    it("probes only the roots of one repository when asked for its common dir", async () => {
+      const h = harness();
+      const dir = root("/code/app/.git");
+      h.store.track([app, api]);
+      await h.answer((label) =>
+        overview(
+          label.split(" ")[1]!,
+          label.endsWith(app) ? dir : "/code/api/.git",
+          [upToDate("main")],
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      h.probed.length = 0;
+      h.store.probe(dir);
+      expect(h.probed).toEqual([app]);
+    });
+
     it("takes an observed merge state over a probe still in flight", async () => {
       const h = harness();
       h.store.track([app]);

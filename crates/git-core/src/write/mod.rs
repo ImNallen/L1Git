@@ -499,13 +499,27 @@ impl Coordinator {
     }
 
     /// Reads the current worktree's history after reconciling its merge session.
+    /// It waits for the write lock like a write, so no write changes the
+    /// history meanwhile, but it is a read, so the watcher does not count it.
     pub fn undo_history(&self, path: &str) -> Result<UndoHistory, RepositoryError> {
-        self.locked(path, LocalWrite::Undo, |_, store, log, _| {
-            let applied = |id: Option<EntryId>| id.map(|id| store.applied(id)).transpose();
-            Ok(UndoHistory {
-                undo: applied(log.next_undo())?,
-                redo: applied(log.next_redo())?,
-            })
+        let deadline = self.write_deadline(LocalWrite::Undo);
+        let repo = Repo::open(path, deadline.reads())?;
+        let common_dir = repo.common_dir.clone();
+        self.read_under_write_lock(&common_dir, || {
+            let store = LockedStore::lock(self.undo_dir(), &common_dir, deadline.reads())?;
+            settled(
+                repo,
+                &store,
+                LocalWrite::Undo,
+                deadline.renewed(),
+                |_, store, log, _| {
+                    let applied = |id: Option<EntryId>| id.map(|id| store.applied(id)).transpose();
+                    Ok(UndoHistory {
+                        undo: applied(log.next_undo())?,
+                        redo: applied(log.next_redo())?,
+                    })
+                },
+            )
         })
     }
 
@@ -516,20 +530,7 @@ impl Coordinator {
         work: impl FnOnce(Repo, &LockedStore, Log, WriteDeadline) -> Result<T, RepositoryError>,
     ) -> Result<T, RepositoryError> {
         self.with_store(path, write, |repo, store, deadline| {
-            // The write that ends an operation records into global history.
-            if let Some(dir) = merge::journal(&repo, deadline)?
-                && !matches!(
-                    write,
-                    LocalWrite::ReplayFinish | LocalWrite::RebaseContinue | LocalWrite::RebaseSkip
-                )
-            {
-                let session = LockedStore::lock(&dir, &repo.common_dir, deadline.reads())?;
-                let log = session.settled_log(&repo, deadline)?;
-                work(repo, &session, log, deadline)
-            } else {
-                let log = store.settled_log(&repo, deadline)?;
-                work(repo, store, log, deadline)
-            }
+            settled(repo, store, write, deadline, work)
         })
     }
 
@@ -595,5 +596,30 @@ impl Coordinator {
             published.run_hook();
         }
         Ok(applied)
+    }
+}
+
+/// Hands `work` the settled history that `write` records into: a running
+/// merge session's, or the repository's own. The write that ends an
+/// operation records into the repository's own.
+fn settled<T>(
+    repo: Repo,
+    store: &LockedStore,
+    write: LocalWrite,
+    deadline: WriteDeadline,
+    work: impl FnOnce(Repo, &LockedStore, Log, WriteDeadline) -> Result<T, RepositoryError>,
+) -> Result<T, RepositoryError> {
+    if let Some(dir) = merge::journal(&repo, deadline)?
+        && !matches!(
+            write,
+            LocalWrite::ReplayFinish | LocalWrite::RebaseContinue | LocalWrite::RebaseSkip
+        )
+    {
+        let session = LockedStore::lock(&dir, &repo.common_dir, deadline.reads())?;
+        let log = session.settled_log(&repo, deadline)?;
+        work(repo, &session, log, deadline)
+    } else {
+        let log = store.settled_log(&repo, deadline)?;
+        work(repo, store, log, deadline)
     }
 }

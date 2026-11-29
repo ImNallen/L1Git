@@ -48,14 +48,17 @@ fn summary(
 }
 
 /// How many branches the fetch created, moved, or deleted. A symbolic ref such
-/// as `origin/HEAD` follows its target, so it does not count again.
+/// as `origin/HEAD` follows its target, so it does not count again, and a tag
+/// is not a branch.
 fn moved(before: &[u8], after: &[u8]) -> u32 {
     let branches = |tips: &[u8]| -> BTreeMap<Vec<u8>, Vec<u8>> {
         tips.split(|byte| *byte == b'\n')
             .filter_map(|line| {
                 let mut fields = line.splitn(3, |byte| *byte == b' ');
                 match (fields.next(), fields.next(), fields.next()) {
-                    (Some(name), Some(oid), Some(b"")) => Some((name.to_vec(), oid.to_vec())),
+                    (Some(name), Some(oid), Some(b"")) if !name.starts_with(b"refs/tags/") => {
+                        Some((name.to_vec(), oid.to_vec()))
+                    }
                     _ => None,
                 }
             })
@@ -252,6 +255,9 @@ fn skipped_remotes(root: &Path, reads: Deadline) -> Result<HashSet<String>, Repo
         .collect())
 }
 
+/// The refs a fetch may move, and tags. The watcher counts a tag that
+/// changes during a fetch as the fetch's own, so the fetch says it changed
+/// and the reread after it shows the tag.
 fn tips(root: &Path, reads: Deadline) -> Result<Vec<u8>, RepositoryError> {
     git::read(
         root,
@@ -260,6 +266,7 @@ fn tips(root: &Path, reads: Deadline) -> Result<Vec<u8>, RepositoryError> {
             "--format=%(refname) %(objectname) %(symref)",
             "refs/heads/",
             "refs/remotes/",
+            "refs/tags/",
         ],
         reads,
     )

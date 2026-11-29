@@ -487,6 +487,8 @@ export type Harness = {
   contextMenu(element: Element): Promise<void>;
   type(element: Element, value: string): Promise<void>;
   refocusWindow(): Promise<void>;
+  /** Rust's watcher saw `areas` change under `root`. Focus is left alone. */
+  outsideChange(root: RepositoryRoot, areas: readonly string[]): Promise<void>;
   runPaletteItem(title: string): Promise<void>;
   act(run: () => void | Promise<void>): Promise<void>;
 };
@@ -617,6 +619,12 @@ export async function mountApp(options: MountOptions = {}): Promise<Harness> {
     async refocusWindow() {
       await act(async () => {
         window.dispatchEvent(new Event("focus"));
+      });
+      await settle();
+    },
+    async outsideChange(root, areas) {
+      await act(async () => {
+        bridge.outsideChange(root, areas);
       });
       await settle();
     },

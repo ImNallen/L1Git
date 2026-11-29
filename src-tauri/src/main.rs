@@ -3,6 +3,7 @@
 mod activity;
 mod host;
 mod updater;
+mod watch;
 
 use l1_git_core::{Coordinator, ErrorKind, Limits, RepositoryError, Request, Response};
 use l1_git_host::{ClientId, Endpoints, GhChoice, HostConfig, Hosts, VaultChoice};
@@ -42,7 +43,9 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let undo_dir = app.path().app_data_dir()?.join("undo");
-            app.manage(Arc::new(Coordinator::new(Limits::default(), undo_dir)));
+            let coordinator = Arc::new(Coordinator::new(Limits::default(), undo_dir));
+            app.manage(watch::start(app.handle().clone(), Arc::clone(&coordinator)));
+            app.manage(coordinator);
             app.manage(Arc::new(Hosts::new(HostConfig {
                 dir: app.path().app_config_dir()?,
                 vault: VaultChoice::System {
@@ -69,6 +72,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             repository_run,
+            watch::repository_watch,
             host::host_run,
             updater::updater_snapshot,
             updater::updater_check,
@@ -78,8 +82,11 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("L1 Git could not start")
-        .run(|_, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                if let Some(watch) = app.try_state::<Arc<l1_git_core::Watch>>() {
+                    watch.stop();
+                }
                 l1_git_core::stop_all_git();
             }
         });
