@@ -110,6 +110,17 @@ jobs:
             echo "::error::Windows signing is partly configured. Set all or none of ${windows[*]}. Missing: ${missing[*]}"
             exit 1
           fi
+      - name: Warn when publishing without browser sign-in
+        if: steps.plan.outputs.action == 'publish'
+        env:
+          L1GIT_GITHUB_CLIENT_ID: ${{ vars.L1GIT_GITHUB_CLIENT_ID }}
+        shell: bash
+        run: |
+          if [[ -z "${L1GIT_GITHUB_CLIENT_ID//[[:space:]]/}" ]]; then
+            message='The L1GIT_GITHUB_CLIENT_ID variable is not set, so this build ships without browser sign-in and users sign in with the GitHub CLI. See docs/releasing.md.'
+            echo "::warning::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Restore the disposable PR signing key
         id: test-key
@@ -161,6 +172,10 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       APPIMAGE_EXTRACT_AND_RUN: "1"
+      # The public OAuth client ID that crates/host compiles in for browser
+      # sign-in. Job-wide, so no step that runs cargo can build without it.
+      # Dry runs get none, so every PR builds the same bundles.
+      L1GIT_GITHUB_CLIENT_ID: ${{ needs.plan.outputs.action == 'publish' && vars.L1GIT_GITHUB_CLIENT_ID || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
