@@ -4,7 +4,7 @@ mod create;
 mod fetch;
 mod locks;
 use locks::Locks;
-pub(crate) use locks::OwnActivity;
+pub(crate) use locks::{Mark, OwnActivity};
 mod push;
 mod read;
 mod remote;
@@ -461,7 +461,6 @@ impl Coordinator {
 
     /// What L1 Git itself holds of the repository at `common_dir`, for the
     /// watcher. Asking takes no lock of that repository and adds no entry.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the watcher reads it"))]
     pub(crate) fn own_activity(&self, common_dir: &Path) -> OwnActivity {
         lock_ignoring_poison(&self.repositories)
             .get(common_dir)

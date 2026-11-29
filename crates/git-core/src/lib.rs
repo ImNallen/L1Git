@@ -11,6 +11,7 @@ mod status;
 mod stderr;
 mod sync;
 mod untracked;
+mod watch;
 #[cfg(windows)]
 mod windows_fs;
 mod write;
@@ -38,6 +39,7 @@ pub use sync::{
     PushAvailability, PushIntent, PushOutcome, PushPurpose, PushRefresh, PushReport,
     PushUnavailable, TrackingOutcome,
 };
+pub use watch::{Area, RepositoryChange, Watch, WatchRequest};
 pub use write::{
     Applied, BranchTip, Changes, CheckedOut, EntryId, Expect, HeadFrom, LinePick, LineSide,
     MergeAction, MergeAttention, MergeContext, MergeOutcome, MergePlan, MergePrediction,

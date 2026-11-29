@@ -104,7 +104,6 @@ pub(crate) struct Mark {
 /// hold still finds the hold it belongs to.
 const ENDED_KEPT: usize = 8;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the watcher reads it"))]
 impl Mark {
     /// Whether something that happened at `at` could be this hold's work:
     /// `at` falls inside a hold, from its start until `tail` after its

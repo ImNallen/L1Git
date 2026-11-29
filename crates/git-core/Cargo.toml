@@ -6,10 +6,11 @@ publish.workspace = true
 
 [dependencies]
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+notify = "9"
+same-file = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha1_smol = "1"
-same-file = "1"
 tempfile = "3"
 url = "2"
 
