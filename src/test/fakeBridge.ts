@@ -644,6 +644,9 @@ function line(request: BridgeRequest): string {
   return parts.join(" ");
 }
 
+/** What `/api/changes` answers, as the dev bridge's watcher reports it. */
+type OutsideChange = { root: RepositoryRoot; areas: readonly string[] };
+
 export function createBridge(world: World = createWorld()) {
   const log: BridgeRequest[] = [];
   const hostLog: BridgeRequest[] = [];
@@ -652,6 +655,40 @@ export function createBridge(world: World = createWorld()) {
   const overrides = new Map<string, Handler>();
   const hostFailures: { name: string | undefined; problem: HostFailure }[] = [];
   let active = 0;
+  /** The roots the app last asked to watch, outside `log` so no pin moves. */
+  let watched: readonly RepositoryRoot[] = [];
+  const changes: OutsideChange[] = [];
+  const polls = new Set<() => void>();
+
+  /** Holds the long poll until a change past `after` is in, as the dev
+   * bridge does. It never counts as active, so `settle` does not wait on it. */
+  function poll(after: number, signal: AbortSignal | null | undefined) {
+    return new Promise<Response>((resolve, reject) => {
+      const answer = () => {
+        polls.delete(answer);
+        const body = JSON.stringify({
+          ok: true,
+          next: changes.length,
+          changes: changes.slice(after),
+        });
+        resolve({
+          ok: true,
+          status: 200,
+          json: async () => JSON.parse(body) as unknown,
+        } as Response);
+      };
+      if (changes.length > after) return answer();
+      polls.add(answer);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          polls.delete(answer);
+          reject(new DOMException("The poll was aborted.", "AbortError"));
+        },
+        { once: true },
+      );
+    });
+  }
 
   function answer(request: BridgeRequest): unknown {
     const handler = overrides.get(request.op) ?? handlers[request.op];
@@ -720,6 +757,16 @@ export function createBridge(world: World = createWorld()) {
   }
 
   async function fetch(input: unknown, init?: RequestInit): Promise<Response> {
+    if (input === "/api/watch" && typeof init?.body === "string") {
+      ({ roots: watched } = JSON.parse(init.body) as {
+        roots: RepositoryRoot[];
+      });
+      return reply(() => ({ ok: true }));
+    }
+    if (input === "/api/changes" && typeof init?.body === "string") {
+      const { after } = JSON.parse(init.body) as { after?: number };
+      return poll(after ?? changes.length, init.signal);
+    }
     if (
       (input !== "/api/run" && input !== "/api/host") ||
       typeof init?.body !== "string"
@@ -755,6 +802,12 @@ export function createBridge(world: World = createWorld()) {
     hostLog,
     unexpected,
     active: () => active,
+    watched: () => watched,
+    /** Answers the held poll with a change made on disk outside L1 Git. */
+    outsideChange(root: RepositoryRoot, areas: readonly string[]) {
+      changes.push({ root, areas });
+      for (const answer of [...polls]) answer();
+    },
     lines: (filter?: (request: BridgeRequest) => boolean) =>
       log.filter(filter ?? (() => true)).map(line),
     count: (op: string, path?: string) =>
