@@ -88,13 +88,11 @@ impl IndexChange {
     }
 
     pub(super) fn objects(&self) -> Vec<Oid> {
-        let objects: BTreeSet<&Oid> = self
-            .paths
-            .iter()
-            .flat_map(|path| path.before.iter().chain(&path.after))
-            .filter_map(stored)
-            .collect();
-        objects.into_iter().cloned().collect()
+        stored_blobs_in(
+            self.paths
+                .iter()
+                .flat_map(|path| path.before.iter().chain(&path.after)),
+        )
     }
 
     pub(super) fn touches_skip_worktree(&self) -> bool {
@@ -155,6 +153,12 @@ fn stored(entry: &IndexEntry) -> Option<&Oid> {
     (!entry.intent_to_add && entry.mode != Mode::Submodule).then_some(&entry.oid)
 }
 
+/// The blobs stored for `entries`, sorted, each once.
+fn stored_blobs_in<'a>(entries: impl IntoIterator<Item = &'a IndexEntry>) -> Vec<Oid> {
+    let objects: BTreeSet<&Oid> = entries.into_iter().filter_map(stored).collect();
+    objects.into_iter().cloned().collect()
+}
+
 /// With `core.ignorecase`, Git adds a path under the spelling the index
 /// already uses for its folder, so that path differs from a named one only
 /// in case.
@@ -200,13 +204,7 @@ pub(super) fn restore(
     if pending.is_empty() {
         return Ok(Restored::AlreadyThere);
     }
-    let objects: Vec<Oid> = pending
-        .iter()
-        .flat_map(|(_, to)| to.iter().filter_map(stored))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .cloned()
-        .collect();
+    let objects = stored_blobs_in(pending.iter().flat_map(|(_, to)| to.iter()));
     entry.bring_back(txn, &store::Objects::exact(objects))?;
     put(txn, &pending)?;
     let written = read(txn)?;
@@ -324,21 +322,11 @@ pub(super) fn read_worktree(
 }
 
 pub(super) fn stored_blobs(rows: &Rows) -> Vec<Oid> {
-    let objects: BTreeSet<Oid> = rows
-        .values()
-        .flat_map(|entries| entries.iter().filter_map(stored))
-        .cloned()
-        .collect();
-    objects.into_iter().collect()
+    stored_blobs_in(rows.values().flatten())
 }
 
 pub(super) fn stored_blobs_of(rows: &Rows, paths: &[String]) -> Vec<Oid> {
-    let objects: BTreeSet<Oid> = paths
-        .iter()
-        .flat_map(|path| at(rows, path).iter().filter_map(stored))
-        .cloned()
-        .collect();
-    objects.into_iter().collect()
+    stored_blobs_in(paths.iter().flat_map(|path| at(rows, path)))
 }
 
 pub(super) fn put(txn: &Txn<'_>, targets: &[(&str, &[IndexEntry])]) -> Result<(), RepositoryError> {
