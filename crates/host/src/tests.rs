@@ -594,6 +594,17 @@ fn removing_a_server_keeps_it_while_its_sign_in_stays_in_the_keychain() {
     assert!(fixture.vault.tokens().is_empty());
 }
 
+#[test]
+fn a_server_never_signed_in_is_removed_when_the_keychain_cannot_open() {
+    let fixture = Fixture::new();
+    let server = FakeGitHub::start();
+    fixture.hosts.add(&server.url(), None).unwrap();
+    let name = HostName::try_from("127.0.0.1".to_owned()).unwrap();
+    fixture.vault.fail("delete", KeychainProblem::Unavailable);
+    run(&fixture.hosts, Request::RemoveHost { host: name }).unwrap();
+    assert_eq!(fixture.hosts.status().hosts.len(), 1);
+}
+
 /// An install from before GitHub Enterprise Server: github.com's `host.json`
 /// at version 1 and its keychain item under `https://api.github.com/`.
 #[test]

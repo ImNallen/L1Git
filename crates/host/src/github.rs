@@ -163,13 +163,27 @@ impl TryFrom<String> for HostName {
             && name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
-            && !name.starts_with(['.', '-']);
+            && !name.starts_with(['.', '-'])
+            && !name.ends_with('.')
+            && !name.contains("..")
+            && !windows_reserved(&name);
         if valid {
             Ok(HostName(name))
         } else {
             Err(format!("{value:?} is not a host name."))
         }
     }
+}
+
+/// Each name is a folder under `hosts`, and Windows refuses a folder named
+/// for a device, with or without an extension.
+fn windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|device| {
+            stem.strip_prefix(device)
+                .is_some_and(|digit| digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit())
+        })
 }
 
 impl From<HostName> for String {
@@ -188,9 +202,6 @@ impl std::fmt::Display for HostName {
 /// names the server alone: no path, user, query or fragment.
 #[derive(Clone, Debug)]
 pub(crate) struct EnterpriseUrl(Url);
-
-/// github.com is always in Hosts, under these names too.
-const GITHUB_COM: [&str; 3] = ["github.com", "www.github.com", "api.github.com"];
 
 impl EnterpriseUrl {
     /// `loopback` lets plain http reach a loopback fixture, for tests and the
@@ -229,7 +240,7 @@ impl EnterpriseUrl {
                 ));
             }
         };
-        if GITHUB_COM.contains(&host.as_str()) {
+        if host == "github.com" || host.ends_with(".github.com") {
             return Err(
                 "github.com is always in Hosts. Add a GitHub Enterprise Server here.".to_owned(),
             );
@@ -976,6 +987,10 @@ mod tests {
             "github.com",
             "https://www.github.com",
             "https://api.github.com/",
+            "https://gist.github.com",
+            "https://github.com.",
+            "https://ghe.example.com.",
+            "https://nul.example.com",
             "https://acme.ghe.com",
             "http://127.0.0.1:8080/",
         ] {
@@ -1028,6 +1043,8 @@ mod tests {
         let name = |raw: &str| HostName::try_from(raw.to_owned()).map(|name| name.0);
         assert_eq!(name("GitHub.com").as_deref(), Ok("github.com"));
         assert_eq!(name("127.0.0.1").as_deref(), Ok("127.0.0.1"));
+        assert_eq!(name("console.corp").as_deref(), Ok("console.corp"));
+        assert_eq!(name("com10.corp").as_deref(), Ok("com10.corp"));
         for refused in [
             "",
             "github.com:443",
@@ -1036,6 +1053,11 @@ mod tests {
             ".x",
             "https://github.com",
             "[::1]",
+            "ghe.corp.",
+            "ghe..corp",
+            "con",
+            "COM1.corp",
+            "lpt9",
         ] {
             assert!(name(refused).is_err(), "{refused}");
         }

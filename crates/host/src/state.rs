@@ -252,13 +252,21 @@ impl Host {
     }
 
     /// Signs out and keeps nothing for this GitHub again. `before` runs while
-    /// no sign-in can land, and the host stays as it was when it fails.
+    /// no sign-in can land, and the host stays listed when either fails. A
+    /// host that was never signed in leaves even when the keychain cannot be
+    /// opened, so a mistyped server can always be removed.
     pub(crate) fn retire(
         &self,
         before: impl FnOnce() -> Result<(), Failure>,
     ) -> Result<(), Failure> {
         let writer = self.lock_writes();
-        self.disconnect_and_clear_slot(&writer)?;
+        let signed_in = self.lock().saved.get(self.endpoints.api()).is_some();
+        match self.disconnect_and_clear_slot(&writer) {
+            Err(failure) if signed_in || !matches!(failure.kind, ErrorKind::Keychain { .. }) => {
+                return Err(failure);
+            }
+            _ => {}
+        }
         before()?;
         let mut state = self.lock();
         state.retired = true;
