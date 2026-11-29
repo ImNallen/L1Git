@@ -9,21 +9,23 @@ use super::{
 use crate::{
     BranchRef, ErrorKind, Head, MoveSide, Oid, RepositoryError, Sides, StagedStamp, StaleReason,
     StatusEntry,
-    git::{self, Deadline, Merging, WriteDeadline, Wrote, listed_paths},
+    git::{self, Deadline, WriteDeadline, Wrote, listed_paths},
     repository,
     status::{self, Untracked},
     sync::{self, InProgress},
 };
+use message::{comment_string, cut_conflicts_block};
 use serde::{Deserialize, Serialize};
+pub(super) use simulate::{Paths, paths, pick_onto, simulate};
+use simulate::{footprint, real_names};
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
 
-/// The empty tree stands in for a root commit's missing parent.
-const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+mod message;
+mod simulate;
 
 const WHO: &str = "This cherry-pick or revert";
 
@@ -71,42 +73,6 @@ impl ReplayReview {
             kind: self.kind,
             commit: self.commit.clone(),
         }
-    }
-}
-
-impl ReplayOf {
-    /// A rebase applies each commit as a cherry-pick onto HEAD, with the same sides
-    /// and the same conflict labels, so a rebase step shares this simulation, its
-    /// memo, and its resolution journal.
-    pub(super) const fn picking(commit: Oid) -> Self {
-        Self {
-            kind: ReplayKind::CherryPick,
-            commit,
-        }
-    }
-
-    /// `merge-tree`'s (base, theirs). A pick merges the commit's change onto
-    /// HEAD, and a revert merges the opposite change.
-    pub(super) fn sides(
-        &self,
-        repo: &Repo,
-        deadline: WriteDeadline,
-    ) -> Result<(String, String), RepositoryError> {
-        let parent = parents(repo, &self.commit, deadline.reads())?
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| {
-                if repo.null_oid.len() == EMPTY_TREE_SHA1.len() {
-                    EMPTY_TREE_SHA1.to_owned()
-                } else {
-                    EMPTY_TREE_SHA256.to_owned()
-                }
-            });
-        let commit = self.commit.as_str().to_owned();
-        Ok(match self.kind {
-            ReplayKind::CherryPick => (parent, commit),
-            ReplayKind::Revert => (commit, parent),
-        })
     }
 }
 
@@ -245,226 +211,6 @@ fn prepared(repo: &Repo, of: &ReplayOf, head: &Oid) -> Result<PathBuf, Repositor
         merge::checked_dir(&dir)?;
     }
     Ok(folder)
-}
-
-pub(super) struct Simulated {
-    tree: Oid,
-    pub(super) conflicted: BTreeSet<String>,
-}
-
-impl Simulated {
-    /// `None` when a path is not UTF-8, which L1 Git cannot name.
-    fn footprint(
-        &self,
-        repo: &Repo,
-        head: &Oid,
-        deadline: WriteDeadline,
-    ) -> Result<Option<Vec<String>>, RepositoryError> {
-        let changed = git::read(
-            &repo.root,
-            &[
-                "diff-tree",
-                "-r",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                head.as_str(),
-                self.tree.as_str(),
-            ],
-            deadline.reads(),
-        )?;
-        Ok(
-            listed_paths(&changed)
-                .map(|changed| self.conflicted.union(&changed).cloned().collect()),
-        )
-    }
-
-    /// The paths the result writes that HEAD does not track. `git cherry-pick`
-    /// overwrites an ignored file at one of them, silently. A conflicted path HEAD
-    /// does not track is one of them, because the tree holds it.
-    fn added(
-        &self,
-        repo: &Repo,
-        head: &Oid,
-        deadline: WriteDeadline,
-    ) -> Result<Vec<String>, RepositoryError> {
-        merge::names(
-            repo,
-            WHO,
-            &[
-                "diff-tree",
-                "-r",
-                "--no-renames",
-                "--diff-filter=A",
-                "--name-only",
-                "-z",
-                head.as_str(),
-                self.tree.as_str(),
-            ],
-            deadline,
-        )
-    }
-}
-
-/// Touches neither the index nor the worktree. `None` when `merge-tree` cannot
-/// answer, as when a partial clone lacks a blob.
-pub(super) fn simulate(
-    repo: &Repo,
-    merge_base: Option<&str>,
-    head: &Oid,
-    theirs: &str,
-    deadline: WriteDeadline,
-) -> Result<Option<Simulated>, RepositoryError> {
-    let merged = git::merge_tree(
-        &repo.root,
-        merge_base,
-        head.as_str(),
-        theirs,
-        Merging::AsConfigured,
-        deadline.reads(),
-    )?;
-    Ok(merged.map(|(tree, conflicted)| Simulated { tree, conflicted }))
-}
-
-pub(super) struct Paths {
-    pub(super) footprint: Vec<String>,
-    pub(super) conflicted: Vec<String>,
-}
-
-/// The conflicted paths and every path the simulated result changes, under the names
-/// Git really gives them. Nothing here reads the index, so a staged edit the operation
-/// did not make stays outside, which is what lets Abort refuse to drop it. `merge-tree`
-/// runs custom merge drivers, so each (kind, commit, HEAD) runs it once, and the memo
-/// keeps the answer. Losing the memo costs one more run.
-pub(super) fn paths(
-    repo: &Repo,
-    of: &ReplayOf,
-    head: &Oid,
-    deadline: WriteDeadline,
-) -> Result<Option<Paths>, RepositoryError> {
-    let folder = folder(repo, of, head);
-    let (footprint_memo, conflicted_memo) = (
-        folder.join("footprint.json"),
-        folder.join("conflicted.json"),
-    );
-    if let (Ok(Some(footprint)), Ok(Some(conflicted))) = (
-        merge::read::<Vec<String>>(&footprint_memo),
-        merge::read::<Vec<String>>(&conflicted_memo),
-    ) {
-        return Ok(Some(Paths {
-            footprint,
-            conflicted,
-        }));
-    }
-    let (base, theirs) = of.sides(repo, deadline)?;
-    let Some(simulated) = simulate(repo, Some(&base), head, &theirs, deadline)? else {
-        return Ok(None);
-    };
-    let Some(footprint) = simulated.footprint(repo, head, deadline)? else {
-        return Ok(None);
-    };
-    let named = |paths: BTreeSet<String>| -> Result<Vec<String>, RepositoryError> {
-        Ok(real_names(repo, of, head, paths, deadline)?
-            .into_iter()
-            .collect())
-    };
-    let paths = Paths {
-        footprint: named(footprint.into_iter().collect())?,
-        conflicted: named(simulated.conflicted)?,
-    };
-    let _ = prepared(repo, of, head).and_then(|_| {
-        merge::persist(&footprint_memo, &paths.footprint)?;
-        merge::persist(&conflicted_memo, &paths.conflicted)
-    });
-    Ok(Some(paths))
-}
-
-/// One step of a rebase that has not run yet: `commit` picked onto `head`, a commit
-/// or a tree. The tree it leaves, conflicted or not, and every path it writes, under
-/// the names Git gives them. Nothing is memoized, because `head` is often a tree no
-/// commit has. `None` when `merge-tree` cannot answer.
-pub(super) fn pick_onto(
-    repo: &Repo,
-    commit: &Oid,
-    head: &Oid,
-    deadline: WriteDeadline,
-) -> Result<Option<(Oid, Vec<String>)>, RepositoryError> {
-    let of = ReplayOf::picking(commit.clone());
-    let (base, theirs) = of.sides(repo, deadline)?;
-    let Some(simulated) = simulate(repo, Some(&base), head, &theirs, deadline)? else {
-        return Ok(None);
-    };
-    let Some(written) = simulated.footprint(repo, head, deadline)? else {
-        return Ok(None);
-    };
-    let written = real_names(repo, &of, head, written.into_iter().collect(), deadline)?;
-    Ok(Some((simulated.tree, written.into_iter().collect())))
-}
-
-fn footprint(
-    repo: &Repo,
-    of: &ReplayOf,
-    head: &Oid,
-    deadline: WriteDeadline,
-) -> Result<Option<Vec<String>>, RepositoryError> {
-    Ok(paths(repo, of, head, deadline)?.map(|paths| paths.footprint))
-}
-
-/// A path Git renames to avoid a clash is `<path>~<label>`. `merge-tree` labels it with
-/// the commit ID it was given, and a real pick or revert with what this builds. If HEAD
-/// already tracks that name, Git adds a suffix, so that file is the user's own and stays
-/// out. Finish and Abort then refuse and name the path, and the terminal can end it.
-fn real_names(
-    repo: &Repo,
-    of: &ReplayOf,
-    head: &Oid,
-    paths: BTreeSet<String>,
-    deadline: WriteDeadline,
-) -> Result<BTreeSet<String>, RepositoryError> {
-    if !paths.iter().any(|path| path.contains('~')) {
-        return Ok(paths);
-    }
-    let (_, theirs) = of.sides(repo, deadline)?;
-    let short = git::line(&git::read(
-        &repo.root,
-        &["rev-parse", "--short", of.commit.as_str()],
-        deadline.reads(),
-    )?);
-    let message = git::read(
-        &repo.root,
-        &["show", "-s", "--format=%B", of.commit.as_str()],
-        deadline.reads(),
-    )?;
-    let message = git::text(&message);
-    let subject = message.lines().next().unwrap_or_default().replace('/', "_");
-    let label = match of.kind {
-        ReplayKind::CherryPick => format!("{short} ({subject})"),
-        ReplayKind::Revert => format!("parent of {short} ({subject})"),
-    };
-    paths
-        .into_iter()
-        .map(|path| {
-            let name = match path.rsplit_once('~') {
-                Some((stem, side)) if side == head.as_str() => format!("{stem}~HEAD"),
-                Some((stem, side)) if side == theirs => format!("{stem}~{label}"),
-                Some(_) | None => return Ok(path),
-            };
-            let tracked = git::read(
-                &repo.root,
-                &[
-                    "--literal-pathspecs",
-                    "ls-tree",
-                    "--name-only",
-                    "-z",
-                    head.as_str(),
-                    "--",
-                    &name,
-                ],
-                deadline.reads(),
-            )?;
-            Ok(if tracked.is_empty() { name } else { path })
-        })
-        .collect()
 }
 
 pub(super) fn tree_of(
@@ -1298,69 +1044,6 @@ pub(super) fn outside(paths: BTreeSet<String>, footprint: &[String]) -> Vec<Stri
         .into_iter()
         .filter(|path| !footprint.contains(path))
         .collect()
-}
-
-/// What Git started each `Conflicts:` line with. `auto` only changes what `git
-/// commit` picks for its own template, so a stopped replay still wrote `#`.
-fn comment_string(repo: &Repo, deadline: WriteDeadline) -> Result<String, RepositoryError> {
-    let ran = git::run(
-        &repo.root,
-        &[
-            "config",
-            "-z",
-            "--get-regexp",
-            r"^core\.comment(char|string)$",
-        ],
-        deadline.reads(),
-    )?;
-    if !matches!(ran.status.code(), Some(0 | 1)) {
-        return Err(git::read_failed());
-    }
-    let text = git::text(&ran.stdout);
-    let last = text
-        .split('\0')
-        .rfind(|record| !record.is_empty())
-        .and_then(|record| record.split_once('\n'))
-        .map(|(_, value)| value);
-    Ok(match last {
-        Some(value) if !value.eq_ignore_ascii_case("auto") => value.to_owned(),
-        Some(_) | None => "#".to_owned(),
-    })
-}
-
-/// Cuts the hint Git appends to `MERGE_MSG` when a replay stops: a `Conflicts:`
-/// heading and its paths, all comments, at the very end. Other comment lines stay,
-/// because a commit's body can hold a real `# ...` line. Under `commit.cleanup =
-/// scissors`, Git writes its cut line and notes before the hint.
-fn cut_conflicts_block(merge_msg: &str, comment: &str) -> String {
-    fn bare(line: &str) -> &str {
-        line.trim_end_matches('\n')
-    }
-    let lines: Vec<_> = merge_msg.split_inclusive('\n').collect();
-    let path = format!("{comment}\t");
-    let heading = format!("{comment} Conflicts:");
-    let mut keep = lines.len();
-    while keep > 0 && lines[keep - 1].starts_with(&path) {
-        keep -= 1;
-    }
-    if keep == lines.len() || keep == 0 || bare(lines[keep - 1]) != heading {
-        return merge_msg.to_owned();
-    }
-    keep -= 1;
-    let cut_line = format!("{comment} ------------------------ >8 ------------------------");
-    if let Some(cut) = lines[..keep]
-        .iter()
-        .rposition(|line| bare(line) == cut_line)
-        && lines[cut..keep]
-            .iter()
-            .all(|line| line.starts_with(comment))
-    {
-        keep = cut;
-    }
-    while keep > 0 && bare(lines[keep - 1]).is_empty() {
-        keep -= 1;
-    }
-    lines[..keep].concat()
 }
 
 #[cfg(test)]
