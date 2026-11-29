@@ -1,14 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   claimedWhilePaletteOpen,
-  filterPalette,
   matchesShortcut,
   PALETTE_SHORTCUT,
-  paletteItems,
   shortcutAction,
   typingIn,
 } from "./actions";
 import type { ActionContext, Commands } from "./actions";
+import { filterPalette, paletteItems } from "./palette";
 import type { BranchRef } from "./domain/overview";
 import type { FullRef, Oid, RepositoryRoot } from "./domain/repository";
 
