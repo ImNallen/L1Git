@@ -1,4 +1,4 @@
-use super::{Coordinator, PublishOptions, lock_ignoring_poison, read};
+use super::{Coordinator, PublishOptions, read};
 use crate::{
     ErrorKind, RepositoryError,
     git::{self, Deadline, LocalRead},
@@ -92,7 +92,7 @@ impl Coordinator {
         let reads = self.deadline(LocalRead::BranchStatus);
         let repository = read::open(path, reads).map_err(|_| failed())?;
         let locks = self.locks(&repository.common_dir);
-        let mut gate = lock_ignoring_poison(&locks.gate);
+        let mut gate = locks.gate();
         let _write = locks.write_lock();
         let reads = reads.renewed();
         validate(&repository.root, remote, reads)?;
@@ -257,7 +257,7 @@ mod tests {
             Coordinator::new(Limits::default(), root.join("undo")).cap_reads(read_timeout),
         );
         let locks = core.locks(&root.join(".git"));
-        let gate = lock_ignoring_poison(&locks.gate);
+        let gate = locks.gate();
         let write = locks.write_lock();
         let permits: Vec<_> = (0..core.limits.network_slots.get())
             .map(|_| core.slots.acquire())
@@ -355,7 +355,7 @@ mod tests {
         let root = directory.path().canonicalize().unwrap();
         let core = Coordinator::new(Limits::default(), root.join("undo"));
         let locks = core.locks(&root.join(".git"));
-        lock_ignoring_poison(&locks.gate).last_fetch = Some((
+        locks.gate().last_fetch = Some((
             Instant::now(),
             FetchSummary {
                 changed: false,
@@ -380,7 +380,7 @@ mod tests {
             Deadline::of(LocalRead::BranchStatus),
         )
         .unwrap();
-        assert!(lock_ignoring_poison(&locks.gate).last_fetch.is_none());
+        assert!(locks.gate().last_fetch.is_none());
         assert!(core.add_remote(root.to_str().unwrap(), &remote).is_err());
     }
 }

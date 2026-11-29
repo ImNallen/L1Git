@@ -290,6 +290,58 @@ fn fast_forwards_the_checked_out_default_branch_after_a_fetch() {
 }
 
 #[test]
+fn a_fetch_that_only_brings_a_tag_changed_without_moving_a_branch() {
+    let world = World::new();
+    let coordinator = coordinator(&world);
+    coordinator
+        .overview(world.path(), FetchMode::Remote)
+        .unwrap();
+    git(&world.colleague, &["tag", "v1"]);
+    git(&world.colleague, &["push", "--quiet", "origin", "v1"]);
+    let summary = coordinator
+        .overview(world.path(), FetchMode::Remote)
+        .unwrap()
+        .fetch
+        .unwrap();
+    assert_eq!(git(&world.work, &["tag", "--list"]), "v1");
+    assert!(summary.changed);
+    assert_eq!(summary.moved, 0);
+}
+
+#[test]
+fn a_tag_made_outside_during_a_fetch_makes_the_fetch_changed() {
+    let world = World::new();
+    let coordinator = coordinator(&world);
+    coordinator
+        .overview(world.path(), FetchMode::Remote)
+        .unwrap();
+    git(
+        &world.work,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            "sleep 2; git-upload-pack",
+        ],
+    );
+    let work = world.work.clone();
+    let tagger = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(1));
+        git(&work, &["tag", "made-outside"]);
+    });
+    let summary = coordinator
+        .overview(world.path(), FetchMode::Remote)
+        .unwrap()
+        .fetch
+        .unwrap();
+    tagger.join().unwrap();
+    assert!(
+        summary.changed,
+        "the watcher counts the tag as the fetch's, so the fetch rereads it"
+    );
+    assert_eq!(summary.moved, 0);
+}
+
+#[test]
 fn names_where_each_remote_is() {
     let world = World::new();
     let coordinator = coordinator(&world);

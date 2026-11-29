@@ -1,4 +1,4 @@
-use super::{Coordinator, lock_ignoring_poison, read};
+use super::{Coordinator, read};
 use crate::{
     BranchRef, FetchFailure, Head, Oid, RepositoryError, RepositoryOverview,
     git::{self, Captured, Deadline, LocalRead, Mutation},
@@ -168,7 +168,7 @@ impl Coordinator {
         let reads = self.deadline(LocalRead::BranchStatus);
         let repository = read::open(path, reads)?;
         let locks = self.locks(&repository.common_dir);
-        let _gate = lock_ignoring_poison(&locks.gate);
+        let _gate = locks.gate();
         let _slot = self.slots.acquire();
         let (current, updates) = {
             let _write = locks.write_lock();

@@ -4,6 +4,7 @@ mod create;
 mod fetch;
 mod locks;
 use locks::Locks;
+pub(crate) use locks::OwnActivity;
 mod push;
 mod read;
 mod remote;
@@ -116,14 +117,17 @@ pub(crate) struct Writers(Repositories);
 impl Writers {
     /// Runs `work` under the write lock of `common_dir` when nothing holds or
     /// wants that lock. `work` gets a check that turns true once a write, an
-    /// undo, or a ref move wants it, so it can stop and let go.
+    /// undo, or a ref move wants it, so it can stop and let go. The hold
+    /// counts as a refresh of the index of the worktree whose canonical git
+    /// dir is `git_dir`.
     pub(crate) fn unless_busy<T>(
         &self,
         common_dir: &Path,
+        git_dir: &Path,
         work: impl FnOnce(&dyn Fn() -> bool) -> T,
     ) -> Option<T> {
         let locks = locks_in(&self.0, common_dir);
-        let _write = locks.try_write()?;
+        let _write = locks.try_write(git_dir)?;
         let wanted = || locks.wanted();
         (!wanted()).then(|| work(&wanted))
     }
@@ -192,6 +196,19 @@ impl Coordinator {
         work()
     }
 
+    /// `writing` for a read that takes the write lock only so that no write
+    /// runs beside it. It waits and blocks the same way, but the watcher does
+    /// not count it as L1 Git's own change to the repository.
+    pub(crate) fn read_under_write_lock<T>(
+        &self,
+        common_dir: &Path,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        let locks = self.locks(common_dir);
+        let _write = locks.write_lock_to_read();
+        work()
+    }
+
     /// Runs `refresh` on its own thread, so the read that asked for it can
     /// answer first.
     pub(crate) fn refresh_later(&self, refresh: impl FnOnce(&Writers) + Send + 'static) {
@@ -217,7 +234,15 @@ impl Coordinator {
 
     pub(crate) fn gated<T>(&self, common_dir: &Path, work: impl FnOnce() -> T) -> T {
         let locks = self.locks(common_dir);
-        let _gate = lock_ignoring_poison(&locks.gate);
+        let _gate = locks.gate();
+        work()
+    }
+
+    /// `gated` for a read that takes the gate only so that no fetch, push,
+    /// or fast-forward runs beside it. The watcher does not count it.
+    pub(crate) fn read_under_gate<T>(&self, common_dir: &Path, work: impl FnOnce() -> T) -> T {
+        let locks = self.locks(common_dir);
+        let _gate = locks.gate_to_read();
         work()
     }
 
@@ -240,7 +265,7 @@ impl Coordinator {
             FetchMode::Branch(branch) => Some(fetch::source(&repository.root, branch, reads)?),
         };
         let locks = self.locks(&repository.common_dir);
-        let mut gate = lock_ignoring_poison(&locks.gate);
+        let mut gate = locks.gate();
         let summary = match (&gate.last_fetch, &source) {
             (Some((finished, summary)), _)
                 if *finished > requested
@@ -321,10 +346,8 @@ impl Coordinator {
             return Ok(CommitsFetch::NoRemote);
         };
         let locks = self.locks(&repository.common_dir);
-        let (Some(_gate), Some(_slot)) = (
-            lock_until(&locks.gate, until),
-            self.slots.acquire_until(until),
-        ) else {
+        let (Some(_gate), Some(_slot)) = (locks.gate_until(until), self.slots.acquire_until(until))
+        else {
             return Ok(CommitsFetch::Failed {
                 failure: FetchFailure::Busy,
                 message: format!("Another fetch kept {remote} busy."),
@@ -407,7 +430,7 @@ impl Coordinator {
         let repository = read::open(path, reads)?;
         let deadline = self.limits.local_deadline;
         let locks = self.locks(&repository.common_dir);
-        let _gate = lock_ignoring_poison(&locks.gate);
+        let _gate = locks.gate();
         let mut reads = reads.renewed();
         let outcomes = advances
             .iter()
@@ -434,6 +457,16 @@ impl Coordinator {
 
     fn locks(&self, common_dir: &Path) -> Arc<Locks> {
         locks_in(&self.repositories, common_dir)
+    }
+
+    /// What L1 Git itself holds of the repository at `common_dir`, for the
+    /// watcher. Asking takes no lock of that repository and adds no entry.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the watcher reads it"))]
+    pub(crate) fn own_activity(&self, common_dir: &Path) -> OwnActivity {
+        lock_ignoring_poison(&self.repositories)
+            .get(common_dir)
+            .map(|locks| locks.activity())
+            .unwrap_or_default()
     }
 }
 
