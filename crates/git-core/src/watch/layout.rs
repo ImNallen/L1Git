@@ -200,6 +200,40 @@ pub(super) fn ignored_folders(
         .collect()
 }
 
+/// The file Git reads ignore rules from besides `.gitignore` files and
+/// `info/exclude`: `core.excludesFile`, or Git's default under the XDG
+/// config folder. Its folder is canonicalized like the Git dirs, so an event
+/// path matches it. `None` when Git cannot say or the folder is missing.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn excludes_file(
+    coordinator: &Coordinator,
+    root: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Option<PathBuf> {
+    let read = git::run_until(
+        root,
+        &["config", "--type=path", "--get", "core.excludesFile"],
+        None,
+        coordinator.deadline(LocalRead::Watch),
+        stop,
+    )
+    .ok()?;
+    let file = match read.status.code() {
+        Some(0) => root.join(git::line(&read.stdout)),
+        // Unset: Git reads `$XDG_CONFIG_HOME/git/ignore`, or
+        // `$HOME/.config/git/ignore`.
+        Some(1) => std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join("git"))
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/git"))
+            })?
+            .join("ignore"),
+        _ => return None,
+    };
+    Some(file.parent()?.canonicalize().ok()?.join(file.file_name()?))
+}
+
 /// Every folder under `top` to watch one by one, skipping `.git`, nested
 /// repositories, and `skip`, or `None` once there are more than `budget`.
 #[cfg(any(target_os = "linux", test))]
@@ -403,6 +437,29 @@ mod tests {
         with_edit.pop();
         with_edit.push("src/deep/new.rs");
         assert!(changed(&fixture, &with_edit));
+    }
+
+    #[test]
+    fn the_excludes_file_is_the_one_git_config_names() {
+        let fixture = fixture();
+        let file = fixture.root.parent().unwrap().join("ignore");
+        git(
+            &fixture.root,
+            &["config", "core.excludesFile", file.to_str().unwrap()],
+        );
+        assert_eq!(
+            excludes_file(&fixture.coordinator, &fixture.root, &never),
+            Some(file)
+        );
+        let missing = fixture.root.join("missing/ignore");
+        git(
+            &fixture.root,
+            &["config", "core.excludesFile", missing.to_str().unwrap()],
+        );
+        assert_eq!(
+            excludes_file(&fixture.coordinator, &fixture.root, &never),
+            None
+        );
     }
 
     #[test]

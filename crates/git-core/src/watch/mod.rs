@@ -59,6 +59,9 @@ enum Message {
     Seen(Seen),
     /// A root's preparation finished on its own thread.
     Prepared(String, Result<Prepared, RepositoryError>),
+    /// A watched root's folders were walked again on their own thread.
+    #[cfg(target_os = "linux")]
+    Walked(String, Result<Prepared, RepositoryError>),
     Stop,
 }
 

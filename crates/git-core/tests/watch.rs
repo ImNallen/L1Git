@@ -343,3 +343,151 @@ fn linux_watches_a_removed_and_recreated_folder_again() {
     );
     watch.stop();
 }
+
+/// A repository that keeps its refs in reftable, with one commit, or `None`
+/// when this Git cannot make one (before 2.45).
+fn reftable(root: &Path) -> Option<()> {
+    fs::create_dir_all(root).unwrap();
+    let made = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "init",
+            "--quiet",
+            "--initial-branch=main",
+            "--ref-format=reftable",
+        ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .unwrap();
+    if !made.status.success() {
+        eprintln!("skipped: this Git has no reftable");
+        return None;
+    }
+    for (key, value) in [
+        ("user.name", "Ada"),
+        ("user.email", "ada@example.test"),
+        ("commit.gpgSign", "false"),
+        ("maintenance.auto", "false"),
+        ("gc.auto", "0"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    git(root, &["add", "a.txt"]);
+    git(root, &["commit", "--quiet", "-m", "Initial"]);
+    Some(())
+}
+
+#[test]
+fn outside_branches_and_checkouts_in_a_reftable_repository_arrive() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("repo");
+    if reftable(&root).is_none() {
+        return;
+    }
+    let linked = base.join("linked");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let coordinator = Arc::new(Coordinator::new(Limits::default(), base.join("undo")));
+    let (watch, changes) = watching(&coordinator, &[&root], &root.join("probe.txt"));
+    git(&root, &["branch", "made-outside"]);
+    let areas = one(&changes, "git branch in a reftable repository");
+    assert!(areas.contains(&Area::Refs), "{areas:?}");
+    git(&root, &["tag", "v1"]);
+    let areas = one(&changes, "git tag in a reftable repository");
+    assert!(areas.contains(&Area::Refs), "{areas:?}");
+    watch.stop();
+
+    // A linked worktree keeps its HEAD in its own reftable stack.
+    let (watch, changes) = watching(&coordinator, &[&linked], &linked.join("probe.txt"));
+    git(&linked, &["checkout", "--quiet", "--detach"]);
+    let seen = burst(&changes, ARRIVAL);
+    assert!(
+        seen.iter().any(|change| change.areas.contains(&Area::Refs)),
+        "git checkout --detach in a linked worktree: {seen:?}"
+    );
+    watch.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_watches_a_folder_once_git_stops_ignoring_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("repo");
+    committed(&root);
+    let excludes = base.join("ignore");
+    fs::write(&excludes, "gen/\n").unwrap();
+    git(
+        &root,
+        &["config", "core.excludesFile", excludes.to_str().unwrap()],
+    );
+    fs::write(root.join(".gitignore"), "build/\ntarget/\n").unwrap();
+    fs::write(root.join(".git/info/exclude"), "cache/\n").unwrap();
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &["commit", "--quiet", "-m", "Ignore"]);
+    // `side` tracks a file inside target/, which main ignores as a whole.
+    git(&root, &["checkout", "--quiet", "-b", "side"]);
+    fs::create_dir(root.join("target")).unwrap();
+    fs::write(root.join("target/kept.txt"), "kept\n").unwrap();
+    git(&root, &["add", "-f", "target/kept.txt"]);
+    git(&root, &["commit", "--quiet", "-m", "Kept"]);
+    git(&root, &["checkout", "--quiet", "main"]);
+    for folder in ["build", "cache", "gen", "target"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+        fs::write(root.join(folder).join("x.o"), "built\n").unwrap();
+    }
+    let coordinator = Arc::new(Coordinator::new(Limits::default(), base.join("undo")));
+    let (watch, changes) = watching(&coordinator, &[&root], &root.join("probe.txt"));
+
+    fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    assert_eq!(one(&changes, "an edit to .gitignore"), [Area::Files]);
+    fs::write(root.join("build/new.txt"), "new\n").unwrap();
+    assert_eq!(
+        one(&changes, "a file in a folder .gitignore stopped ignoring"),
+        [Area::Files]
+    );
+
+    fs::write(root.join(".git/info/exclude"), "").unwrap();
+    burst(&changes, SETTLED);
+    fs::write(root.join("cache/new.txt"), "new\n").unwrap();
+    assert_eq!(
+        one(&changes, "a file in a folder info/exclude stopped ignoring"),
+        [Area::Files]
+    );
+
+    fs::write(&excludes, "").unwrap();
+    burst(&changes, SETTLED);
+    fs::write(root.join("gen/new.txt"), "new\n").unwrap();
+    assert_eq!(
+        one(
+            &changes,
+            "a file in a folder core.excludesFile stopped ignoring"
+        ),
+        [Area::Files]
+    );
+
+    git(&root, &["checkout", "--quiet", "side"]);
+    burst(&changes, ARRIVAL);
+    fs::write(root.join("target/kept.txt"), "edited\n").unwrap();
+    assert_eq!(
+        one(
+            &changes,
+            "a tracked file in a folder a checkout stopped ignoring"
+        ),
+        [Area::Files]
+    );
+    watch.stop();
+}

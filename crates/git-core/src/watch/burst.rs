@@ -78,6 +78,16 @@ impl Burst {
         batch.unchecked = true;
     }
 
+    /// Starts or extends the burst without noting a change, for an event
+    /// that changes what to watch but nothing to reread.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only Linux walks folders again")
+    )]
+    pub(super) fn touch(&mut self, now: Instant) {
+        self.collecting(now);
+    }
+
     fn collecting(&mut self, now: Instant) -> &mut Collecting {
         if let Self::Collecting(collecting) = self {
             collecting.last = collecting.last.max(now);

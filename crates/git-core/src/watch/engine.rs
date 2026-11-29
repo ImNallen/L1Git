@@ -61,15 +61,22 @@ struct Watched {
         expect(dead_code, reason = "Linux walks folders")
     )]
     folders: bool,
+    #[cfg(target_os = "linux")]
+    walk: linux::Walk,
 }
 
 /// What a root needs before it is watched, found on its own thread: where
 /// Git keeps its dirs, and on Linux the working tree folders to watch, or
-/// `None` when there are more than the whole folder budget.
+/// `None` when there are more than the whole folder budget, the folders Git
+/// ignores as a whole, and the excludes file.
 pub(super) struct Prepared {
     layout: Layout,
     #[cfg(target_os = "linux")]
     folders: Option<Vec<PathBuf>>,
+    #[cfg(target_os = "linux")]
+    ignored: HashSet<PathBuf>,
+    #[cfg(target_os = "linux")]
+    excludes: Option<PathBuf>,
 }
 
 impl Engine {
@@ -125,6 +132,8 @@ impl Engine {
             Message::Set(roots) => self.set(roots),
             Message::Seen(seen) => self.seen(seen),
             Message::Prepared(root, prepared) => self.prepared(root, prepared),
+            #[cfg(target_os = "linux")]
+            Message::Walked(root, walked) => self.walked(root, walked),
             Message::Stop => return false,
         }
         true
@@ -172,38 +181,50 @@ impl Engine {
                 return;
             };
             if self.wanted.contains(&root) {
-                self.prepare(root);
+                self.prepare(root.clone(), Message::Prepared)
+                    .unwrap_or_else(|error| {
+                        self.pending.remove(&root);
+                        self.cannot_watch(&root, &error.to_string());
+                    });
             } else {
                 self.pending.remove(&root);
             }
         }
     }
 
-    fn prepare(&mut self, root: String) {
+    /// Prepares `root` on its own thread, within the folder budget the other
+    /// roots leave, and sends what it found back as `done`.
+    fn prepare(
+        &self,
+        root: String,
+        done: fn(String, Result<Prepared, RepositoryError>) -> Message,
+    ) -> std::io::Result<()> {
         let coordinator = Arc::clone(&self.coordinator);
         let stopping = Arc::clone(&self.stopping);
         let messages = self.messages.clone();
         #[cfg(target_os = "linux")]
-        let budget = self.folder_budget;
+        let budget = self
+            .folder_budget
+            .saturating_sub(self.folders_used(Some(&root)));
         #[cfg(not(target_os = "linux"))]
         let budget = 0;
-        let named = root.clone();
-        let spawned = thread::Builder::new()
+        thread::Builder::new()
             .name("l1git-watch-prepare".into())
             .spawn(move || {
                 let stop = move || stopping.load(Ordering::SeqCst);
-                let prepared = prepare(&coordinator, &named, budget, &stop);
-                let _ = messages.send(Message::Prepared(named, prepared));
-            });
-        if let Err(error) = spawned {
-            self.pending.remove(&root);
-            self.log(
-                &root,
-                &format!(
-                    "L1 Git cannot watch {root} for outside changes, so they appear when its window regains focus: {error}"
-                ),
-            );
-        }
+                let prepared = prepare(&coordinator, &root, budget, &stop);
+                let _ = messages.send(done(root, prepared));
+            })
+            .map(drop)
+    }
+
+    fn cannot_watch(&mut self, root: &str, error: &str) {
+        self.log(
+            root,
+            &format!(
+                "L1 Git cannot watch {root} for outside changes, so they appear when its window regains focus: {error}"
+            ),
+        );
     }
 
     /// Watches a root whose preparation finished, unless it left the set
@@ -220,13 +241,7 @@ impl Engine {
                 self.roots.insert(root, watched);
                 self.apply();
             }
-            Err(error) => self.log(
-                &root,
-                &format!(
-                    "L1 Git cannot watch {root} for outside changes, so they appear when its window regains focus: {}",
-                    error.message
-                ),
-            ),
+            Err(error) => self.cannot_watch(&root, &error.message),
         }
     }
 
@@ -335,6 +350,11 @@ impl Engine {
                 for root in self.affected(&paths) {
                     if let Some(watched) = self.roots.get_mut(&root) {
                         watched.burst.note_all(at);
+                        // A lost event may have been a folder that appeared.
+                        #[cfg(target_os = "linux")]
+                        {
+                            watched.walk.due |= watched.folders;
+                        }
                     }
                 }
             }
@@ -342,6 +362,13 @@ impl Engine {
                 let mut activity = HashMap::new();
                 for path in &paths {
                     for watched in self.roots.values_mut() {
+                        // Whether L1 Git made the change or not, the folders
+                        // to watch may have changed with it.
+                        #[cfg(target_os = "linux")]
+                        if watched.folders && linux::changes_ignored(watched, path) {
+                            watched.burst.touch(at);
+                            watched.walk.due = true;
+                        }
                         if !watched.layout.covers(path) {
                             continue;
                         }
@@ -388,7 +415,9 @@ impl Engine {
             .collect()
     }
 
-    /// Hands every burst that has ended to the sink.
+    /// Hands every burst that has ended to the sink. On Linux a burst that
+    /// may have changed what Git ignores also walks its root's folders again,
+    /// once.
     pub(super) fn fire(&mut self, now: Instant) {
         let ended: Vec<(String, Batch)> = self
             .roots
@@ -400,6 +429,16 @@ impl Engine {
                 Some((root.clone(), batch))
             })
             .collect();
+        #[cfg(target_os = "linux")]
+        for (root, _) in &ended {
+            if self
+                .roots
+                .get_mut(root)
+                .is_some_and(|watched| std::mem::take(&mut watched.walk.due))
+            {
+                self.walk(root);
+            }
+        }
         for (root, batch) in ended {
             let Some(watched) = self.roots.get(&root) else {
                 continue;
@@ -465,7 +504,13 @@ fn prepare(
     {
         let ignored = layout::ignored_folders(coordinator, &layout.root, stop);
         let folders = layout::folders(&layout.root, &ignored, budget);
-        Ok(Prepared { layout, folders })
+        let excludes = layout::excludes_file(coordinator, &layout.root, stop);
+        Ok(Prepared {
+            layout,
+            folders,
+            ignored,
+            excludes,
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -520,6 +565,19 @@ mod linux {
             / SHARE
     }
 
+    /// A root's walk of its folders again, after a change to what Git
+    /// ignores.
+    #[derive(Debug, Default)]
+    pub(super) struct Walk {
+        /// The file Git reads ignore rules from besides the repository's.
+        pub(super) excludes: Option<PathBuf>,
+        /// The burst saw such a change, so its end walks the folders again.
+        pub(super) due: bool,
+        running: bool,
+        /// Another burst that needs a walk ended while one ran.
+        again: bool,
+    }
+
     /// The watches a worktree keeps for as long as it is watched, even when
     /// their folder goes: its Git dirs and the refs below them.
     fn kept(layout: &Layout, path: &Path) -> bool {
@@ -528,31 +586,107 @@ mod linux {
             || *path == layout.common_dir.join("refs")
     }
 
+    /// Git folders watched while they exist, and again once they appear: the
+    /// list of linked worktrees, `info/` with its exclude rules, and the
+    /// reftable stacks, the shared one and a linked worktree's own, which
+    /// holds its HEAD.
+    fn git_folders(layout: &Layout) -> Vec<PathBuf> {
+        let mut folders = vec![
+            layout.common_dir.join("worktrees"),
+            layout.common_dir.join("info"),
+            layout.common_dir.join("reftable"),
+        ];
+        if !layout.is_main() {
+            folders.push(layout.git_dir.join("reftable"));
+        }
+        folders
+    }
+
+    /// The watches for a worktree's Git metadata and the excludes file.
+    fn git_watches(layout: &Layout, excludes: Option<&Path>) -> Vec<(PathBuf, Watching)> {
+        let mut watches = vec![
+            (layout.git_dir.clone(), Watching::Folder),
+            (layout.common_dir.clone(), Watching::Folder),
+            (layout.common_dir.join("refs"), Watching::Recursive),
+        ];
+        watches.extend(
+            git_folders(layout)
+                .into_iter()
+                .filter(|folder| folder.is_dir())
+                .map(|folder| (folder, Watching::Folder)),
+        );
+        if let Some(folder) = excludes
+            .and_then(Path::parent)
+            .filter(|folder| folder.is_dir())
+        {
+            watches.push((folder.to_owned(), Watching::Folder));
+        }
+        watches
+    }
+
+    /// Whether a change at `path` may change which folders Git ignores as a
+    /// whole: an ignore file, or HEAD moving onto other tracked files. A
+    /// checkout writes `HEAD`; a reset, merge, or rebase writes `ORIG_HEAD`;
+    /// in a reftable repository both live in the git dir's stack.
+    pub(super) fn changes_ignored(watched: &Watched, path: &Path) -> bool {
+        let layout = &watched.layout;
+        let info = layout.common_dir.join("info");
+        (path.file_name().is_some_and(|name| name == ".gitignore")
+            && matches!(classify(layout, path), Touched::File(_)))
+            || *path == info
+            || *path == info.join("exclude")
+            || watched.walk.excludes.as_deref() == Some(path)
+            || *path == layout.git_dir.join("HEAD")
+            || *path == layout.git_dir.join("ORIG_HEAD")
+            || path.starts_with(layout.git_dir.join("reftable"))
+    }
+
     impl Engine {
-        fn folders_used(&self) -> usize {
+        /// The watches that the roots watching folders one by one take,
+        /// without `except`.
+        pub(super) fn folders_used(&self, except: Option<&str>) -> usize {
             self.roots
-                .values()
-                .filter(|watched| watched.folders)
-                .map(|watched| watched.watches.len())
+                .iter()
+                .filter(|(root, watched)| watched.folders && Some(root.as_str()) != except)
+                .map(|(_, watched)| watched.watches.len())
                 .sum()
         }
 
         pub(super) fn watched(&mut self, root: &str, prepared: Prepared) -> Watched {
-            let Prepared { layout, folders } = prepared;
-            let mut watches = vec![
-                (layout.git_dir.clone(), Watching::Folder),
-                (layout.common_dir.clone(), Watching::Folder),
-                (layout.common_dir.join("refs"), Watching::Recursive),
-            ];
-            let worktrees = layout.common_dir.join("worktrees");
-            if worktrees.is_dir() {
-                watches.push((worktrees, Watching::Folder));
-            }
-            let budget = self.folder_budget.saturating_sub(self.folders_used());
-            let folders = match folders.filter(|folders| folders.len() <= budget) {
+            let Prepared {
+                layout,
+                folders,
+                excludes,
+                ..
+            } = prepared;
+            let mut watched = Watched {
+                layout,
+                burst: Burst::default(),
+                watches: Vec::new(),
+                folders: false,
+                walk: Walk {
+                    excludes,
+                    ..Walk::default()
+                },
+            };
+            self.rewatch(root, &mut watched, folders);
+            watched
+        }
+
+        /// Sets the watches of `watched`, which is not in `roots`: its Git
+        /// metadata, and its working tree folders unless there are more than
+        /// the other roots leave room for.
+        fn rewatch(&mut self, root: &str, watched: &mut Watched, folders: Option<Vec<PathBuf>>) {
+            let budget = self
+                .folder_budget
+                .saturating_sub(self.folders_used(Some(root)));
+            watched.watches = git_watches(&watched.layout, watched.walk.excludes.as_deref());
+            match folders.filter(|folders| folders.len() <= budget) {
                 Some(folders) => {
-                    watches.extend(folders.into_iter().map(|folder| (folder, Watching::Folder)));
-                    true
+                    watched
+                        .watches
+                        .extend(folders.into_iter().map(|folder| (folder, Watching::Folder)));
+                    watched.folders = true;
                 }
                 None => {
                     self.log(
@@ -561,15 +695,76 @@ mod linux {
                             "L1 Git watches only the Git metadata of {root}: its working tree has more folders than the inotify watch limit leaves room for, so file edits appear when its window regains focus."
                         ),
                     );
-                    false
+                    watched.folders = false;
                 }
-            };
-            Watched {
-                layout,
-                burst: Burst::default(),
-                watches,
-                folders,
             }
+        }
+
+        /// Walks the folders of `root` again on their own thread, or once
+        /// more after the walk that is running ends.
+        pub(super) fn walk(&mut self, root: &str) {
+            let Some(watched) = self.roots.get_mut(root) else {
+                return;
+            };
+            if watched.walk.running {
+                watched.walk.again = true;
+                return;
+            }
+            watched.walk.running = true;
+            if let Err(error) = self.prepare(root.to_owned(), Message::Walked) {
+                if let Some(watched) = self.roots.get_mut(root) {
+                    watched.walk.running = false;
+                }
+                self.cannot_watch(root, &error.to_string());
+            }
+        }
+
+        /// Watches the folders a walk found and stops watching those it found
+        /// Git ignores. A folder that appeared while the walk ran, and that
+        /// `follow` watched, stays watched.
+        pub(super) fn walked(&mut self, root: String, walked: Result<Prepared, RepositoryError>) {
+            let Some(mut watched) = self.roots.remove(&root) else {
+                return;
+            };
+            watched.walk.running = false;
+            let again = std::mem::take(&mut watched.walk.again);
+            match walked {
+                Ok(_) if self.stopped() => {}
+                Ok(Prepared {
+                    layout,
+                    folders,
+                    ignored,
+                    excludes,
+                }) => {
+                    let now_ignored =
+                        |folder: &Path| folder.ancestors().any(|above| ignored.contains(above));
+                    let folders = folders.map(|found| {
+                        let mut all: BTreeSet<PathBuf> = watched
+                            .watches
+                            .iter()
+                            .map(|(folder, _)| folder)
+                            .filter(|folder| {
+                                folder.starts_with(&layout.root)
+                                    && !folder.starts_with(&layout.git_dir)
+                                    && !folder.starts_with(&layout.common_dir)
+                                    && !now_ignored(folder)
+                            })
+                            .cloned()
+                            .collect();
+                        all.extend(found);
+                        all.into_iter().collect()
+                    });
+                    watched.layout = layout;
+                    watched.walk.excludes = excludes;
+                    self.rewatch(&root, &mut watched, folders);
+                }
+                Err(error) => self.cannot_watch(&root, &error.message),
+            }
+            self.roots.insert(root.clone(), watched);
+            if again {
+                self.walk(&root);
+            }
+            self.apply();
         }
 
         /// Forgets the watches at and below a folder that went. inotify drops
@@ -593,7 +788,7 @@ mod linux {
             if !path.is_dir() {
                 return;
             }
-            let budget = self.folder_budget.saturating_sub(self.folders_used());
+            let budget = self.folder_budget.saturating_sub(self.folders_used(None));
             let stopping = Arc::clone(&self.stopping);
             let stop = move || stopping.load(Ordering::SeqCst);
             let mut grew = false;
@@ -602,8 +797,12 @@ mod linux {
                     grew |= !self.watching.contains_key(path);
                     continue;
                 }
-                // The first linked worktree creates the folder that lists them.
-                if *path == watched.layout.common_dir.join("worktrees") {
+                // The first linked worktree creates the folder that lists
+                // them, and `git refs migrate` the reftable stack.
+                if git_folders(&watched.layout)
+                    .iter()
+                    .any(|folder| folder == path)
+                {
                     watched.watches.push((path.to_owned(), Watching::Folder));
                     grew = true;
                     continue;
@@ -777,6 +976,18 @@ mod tests {
             self.applied.lock().unwrap().len()
         }
 
+        /// Handles every message that arrives until none has for a while,
+        /// and answers how many there were.
+        #[cfg(target_os = "linux")]
+        fn settle(&mut self) -> usize {
+            let mut handled = 0;
+            while let Ok(message) = self.messages.recv_timeout(Duration::from_secs(2)) {
+                self.engine.handle(message);
+                handled += 1;
+            }
+            handled
+        }
+
         /// Ends every burst and answers what reached the sink.
         fn fired(&mut self, after: Instant) -> Vec<RepositoryChange> {
             self.engine.fire(after + Duration::from_secs(1));
@@ -860,6 +1071,110 @@ mod tests {
                 "{folder}: {watching:?}"
             );
         }
+    }
+
+    /// A repository that keeps its refs in reftable, or `false` when this
+    /// Git cannot make one (before 2.45).
+    #[cfg(target_os = "linux")]
+    fn reftable_repository(root: &Path) -> bool {
+        fs::create_dir_all(root).unwrap();
+        let made = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["init", "--quiet", "--ref-format=reftable"])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        if !made.status.success() {
+            eprintln!("skipped: this Git has no reftable");
+            return false;
+        }
+        for (key, value) in [("user.name", "Ada"), ("user.email", "ada@example.test")] {
+            git(root, &["config", key, value]);
+        }
+        fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(root, &["add", "a.txt"]);
+        git(root, &["commit", "--quiet", "-m", "Initial"]);
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_watches_the_reftable_stacks_of_a_repository_and_its_linked_worktree() {
+        let mut fixture = fixture();
+        let base = fixture.main.parent().unwrap().to_owned();
+        let main = base.join("table");
+        if !reftable_repository(&main) {
+            return;
+        }
+        let linked = base.join("table-linked");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "side",
+                linked.to_str().unwrap(),
+            ],
+        );
+        fixture.set(vec![text(&main), text(&linked)]);
+        let watching = fixture.watched_now();
+        for folder in [".git/reftable", ".git/worktrees/table-linked/reftable"] {
+            assert_eq!(
+                watching.get(&main.join(folder)),
+                Some(&Watching::Folder),
+                "{folder}: {watching:?}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_walks_the_folders_again_once_after_an_ignore_rule_changes() {
+        let mut fixture = fixture();
+        let other = fixture.other.clone();
+        for folder in ["build/out", "cache", "docs"] {
+            fs::create_dir_all(other.join(folder)).unwrap();
+            fs::write(other.join(folder).join("x.txt"), "x\n").unwrap();
+        }
+        fs::write(other.join(".gitignore"), "build/\n").unwrap();
+        fs::write(other.join(".git/info/exclude"), "cache/\n").unwrap();
+        fixture.set(vec![text(&other)]);
+        let watched = |fixture: &Fixture, folder: &str| {
+            fixture.watched_now().get(&other.join(folder)) == Some(&Watching::Folder)
+        };
+        assert!(!watched(&fixture, "build") && !watched(&fixture, "cache"));
+        assert!(watched(&fixture, "docs"));
+
+        // An edit that stops ignoring build/ and starts ignoring docs/.
+        fs::write(other.join(".gitignore"), "docs/\n").unwrap();
+        let at = Instant::now();
+        fixture
+            .engine
+            .seen(changed(at, &[other.join(".gitignore")]));
+        fixture.engine.seen(changed(
+            at + Duration::from_millis(10),
+            &[other.join(".gitignore")],
+        ));
+        assert_eq!(fixture.fired(at), [change(&other, &[Area::Files])]);
+        assert_eq!(fixture.settle(), 1, "one walk for one burst");
+        for folder in ["build", "build/out"] {
+            assert!(watched(&fixture, folder), "{folder}");
+        }
+        assert!(!watched(&fixture, "docs"), "a folder Git now ignores");
+
+        // info/exclude changes no file Git reports, so nothing rereads.
+        fs::write(other.join(".git/info/exclude"), "").unwrap();
+        let at = Instant::now();
+        fixture
+            .engine
+            .seen(changed(at, &[other.join(".git/info/exclude")]));
+        assert_eq!(fixture.fired(at), []);
+        assert_eq!(fixture.settle(), 1);
+        assert!(watched(&fixture, "cache"));
     }
 
     #[test]

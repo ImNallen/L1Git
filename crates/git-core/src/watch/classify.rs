@@ -79,8 +79,9 @@ fn worktree_state(names: &[&str], main: bool) -> Option<Area> {
         ["rebase-merge" | "rebase-apply" | "sequencer", ..] | ["refs", "bisect", ..] => {
             Area::Operation
         }
-        // A linked worktree keeps its per-worktree refs here.
-        ["refs", ..] if !main => Area::Refs,
+        // A linked worktree keeps its per-worktree refs here, and in a
+        // reftable repository its HEAD too.
+        ["refs" | "reftable", ..] if !main => Area::Refs,
         _ => return None,
     })
 }
@@ -308,6 +309,42 @@ mod tests {
         ];
         for (path, expected) in cases {
             assert_eq!(of(&layout, path), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn reftable_stacks_are_refs_and_their_locks_wait() {
+        let main = main_layout();
+        let linked = linked_layout();
+        let common = [
+            "/r/.git/reftable/tables.list",
+            "/r/.git/reftable/0x000000000001-0x000000000002-5faa32ce.ref",
+        ];
+        // A linked worktree keeps its HEAD and its own refs in its own stack.
+        let own = [
+            "/r/.git/worktrees/feature/reftable/tables.list",
+            "/r/.git/worktrees/feature/reftable/0x000000000001-0x000000000003-f4d20476.ref",
+        ];
+        for path in common {
+            assert_eq!(of(&main, path), Touched::Area(Area::Refs), "{path}");
+            assert_eq!(of(&linked, path), Touched::Area(Area::Refs), "{path}");
+        }
+        for path in own {
+            assert_eq!(of(&linked, path), Touched::Area(Area::Refs), "{path}");
+            assert_eq!(of(&main, path), IGNORED, "{path}");
+        }
+        for path in [
+            "/r/.git/reftable/tables.list.lock",
+            "/r/.git/reftable/0x000000000001-0x000000000002-5faa32ce.ref.lock",
+        ] {
+            assert_eq!(of(&main, path), lock(path), "{path}");
+            assert_eq!(of(&linked, path), lock(path), "{path}");
+        }
+        for path in [
+            "/r/.git/worktrees/feature/reftable/tables.list.lock",
+            "/r/.git/worktrees/feature/reftable/0x000000000001-0x000000000003-f4d20476.ref.lock",
+        ] {
+            assert_eq!(of(&linked, path), lock(path), "{path}");
         }
     }
 
