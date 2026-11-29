@@ -119,6 +119,27 @@ L1 Git keeps its copy of the token in the system keychain under the service `dev
 
 **Check connection** asks GitHub who the saved token belongs to, and updates the login and what it can read. When GitHub accepts the token, the row says so under the login. A new sign-in shows the same line. If GitHub no longer accepts the token, or the keychain no longer holds it, L1 Git forgets the connection and says why above **Sign in to GitHub**. **Disconnect** asks first, then removes the record from `host.json` and the token from the keychain. It does not revoke the token on GitHub, so `gh` stays signed in. Signing out of `gh` later does not disconnect L1 Git either.
 
+### GitHub Enterprise Server
+
+L1 Git also reads and writes pull requests on GitHub Enterprise Server. Each server keeps its own sign-in, beside the one for github.com.
+
+To add a server:
+
+1. In **Settings**, then **Hosts**, click **Add GitHub Enterprise Server**.
+2. Enter the server's address, such as `https://github.example.com`. A port that is not 443 stays part of it.
+3. If you have the client ID of an OAuth app on that server, enter it. Leave the field blank to sign in with `gh` only.
+4. Click **Add server**.
+
+L1 Git refuses an address with a path, a user name, a query, or plain `http`. It also refuses github.com, which is always in **Hosts**, and a server already in **Hosts**. The form shows why. GitHub Enterprise Cloud with data residency, on a `ghe.com` address, is not supported.
+
+Each server has a row with its sign-in state, and **Sign in**, **Check connection**, **Disconnect**, and **Remove**. **Sign in** works as it does for github.com. L1 Git runs `gh auth status --hostname <host>` and `gh auth token --hostname <host> --user <login>`. If `gh` is not signed in to the server, run `gh auth login --hostname <host>` in a terminal. The host includes its port when the port is not 443. L1 Git finds a server's repositories through remotes on that server, with `https://`, `ssh://`, or `git@<host>:` addresses on any port.
+
+Browser sign-in on a server needs that server's OAuth app. Ask the server's administrator to register an OAuth App on the server, with device flow enabled. The app needs no client secret, and its callback URL can be any address. L1 Git asks for the `repo` scope. Paste the app's client ID when you add the server. The client ID is public by OAuth's design, so L1 Git saves it in `enterprise.json`. Without one, the sign-in dialog offers `gh` only.
+
+L1 Git keeps each server's token in the system keychain under the service `dev.l1.git`, as one item per server named by its API address, such as `https://github.example.com/api/v3/`. github.com keeps its own item, `https://api.github.com/`. `enterprise.json` in the app's configuration folder lists the servers you added and their client IDs. Each server keeps its `host.json` and `drafts.json` in `hosts/<host>/` there. github.com keeps its files where they were, so an install from before servers stays signed in. The window never receives a token.
+
+**Remove** asks first. It deletes the server's token from the keychain, its folder, and the drafts you wrote there, then forgets the server. It does not revoke the token on the server, so `gh` stays signed in.
+
 ### Writing to GitHub
 
 These are the rules every write to GitHub keeps.
@@ -148,7 +169,7 @@ A merge names the head you saw, so a push while you confirm makes GitHub refuse 
 
 ## Pull requests
 
-Click **Pull requests** beside **Settings** at the bottom of the sidebar, or run **Show pull requests** from the command palette. The list covers every saved repository that is on GitHub. A repository counts as the one its `upstream` remote names when that is on github.com, else its `origin`, else its first remote that is. Several clones or worktrees of one GitHub repository are one entry, named like the first of them in the sidebar. Saved repositories that are not on GitHub are left out, and a line under the list says how many there are.
+Click **Pull requests** beside **Settings** at the bottom of the sidebar, or run **Show pull requests** from the command palette. The list covers every saved repository on a GitHub in **Hosts**, which means github.com and each [GitHub Enterprise Server](#github-enterprise-server) you added. A repository counts as the one its `upstream` remote names when that is on such a GitHub, else its `origin`, else its first remote that is. A remote on any other host never counts, so a GitLab `upstream` leaves a github.com `origin` in place. Several clones or worktrees of one GitHub repository are one entry, named like the first of them in the sidebar. Saved repositories that are not on GitHub are left out, and so are those on a GitHub that L1 Git is not signed in to. A line under the list says how many of each there are.
 
 The sidebar holds the views, the repositories, and the labels of the rows in the view. Uncheck a repository to leave out its rows. Choose several labels to see rows with any of them. The counts follow the checked repositories. **Author**, **Review**, **Checks**, and the search narrow the list further. The search matches titles, numbers, head branches, and authors. **Sort** also groups the rows by repository. These choices last until you close the app.
 
