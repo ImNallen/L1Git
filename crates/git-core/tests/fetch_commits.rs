@@ -60,6 +60,7 @@ fn commit(path: &Path, file: &str, contents: &str) -> Oid {
 fn github(name: &str) -> GitHubRepository {
     let (owner, repo) = name.split_once('/').unwrap();
     GitHubRepository {
+        host: "github.com".into(),
         owner: owner.into(),
         repo: repo.into(),
     }
@@ -523,7 +524,7 @@ fn a_request_names_one_or_two_commits() {
         serde_json::from_value::<Request>(serde_json::json!({
             "op": "fetchCommits",
             "path": "/r",
-            "github": {"owner": "octo", "repo": "app"},
+            "github": {"host": "github.com", "owner": "octo", "repo": "app"},
             "oids": oids,
         }))
         .is_ok()
@@ -540,7 +541,7 @@ fn a_request_names_one_or_two_commits() {
         serde_json::from_value(serde_json::json!({
             "op": "fetchCommits",
             "path": world.path(),
-            "github": {"owner": "octo", "repo": "app"},
+            "github": {"host": "github.com", "owner": "octo", "repo": "app"},
             "oids": [world.head],
         }))
         .unwrap(),

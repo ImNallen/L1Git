@@ -8,7 +8,8 @@ const open = (name: string): ListRequest => ({
     key: name,
     name,
     root: rootSchema.parse(`/work/${name}`),
-    github: { owner: "octo", repo: name },
+    github: { host: "github.com", owner: "octo", repo: name },
+    web: `https://github.com/octo/${name}/`,
   },
   list: "open",
 });

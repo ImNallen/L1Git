@@ -44,7 +44,7 @@ fn opening() -> Value {
 
 fn open_as(world: &World, login: &str, open: Value) -> Value {
     let reply = world.send(json!({
-        "op": "openPull", "asLogin": login, "repository": {"owner": "octo", "repo": "app"}, "open": open,
+        "op": "openPull", "asLogin": login, "repository": {"host": "github.com", "owner": "octo", "repo": "app"}, "open": open,
     }));
     assert_eq!(reply["op"], "openPull", "{reply}");
     reply["data"].clone()
@@ -55,7 +55,7 @@ fn open(world: &World) -> Value {
 }
 
 fn read_context(world: &World) -> Value {
-    world.send(json!({"op": "openPullContext", "repository": {"owner": "octo", "repo": "app"}, "head": "fix"}))
+    world.send(json!({"op": "openPullContext", "repository": {"host": "github.com", "owner": "octo", "repo": "app"}, "head": "fix"}))
 }
 
 fn created(number: u32) -> Reply {
@@ -314,7 +314,7 @@ fn an_opening_for_another_account_or_without_a_title_sends_nothing() {
     let mut untitled = opening();
     untitled["title"] = json!("  ");
     assert_eq!(open_as(&world, "octo", untitled)["kind"], "notSent");
-    world.send(json!({"op": "disconnect"}));
+    world.send(json!({"op": "disconnect", "host": "github.com"}));
     assert_eq!(open(&world)["kind"], "notSent");
     assert!(world.github.questions().is_empty());
 }

@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   NOT_ON_GITHUB,
   SIGN_IN_FIRST,
+  pullRepository,
   headOf,
   remoteOf,
 } from "../domain/openPull";
@@ -12,6 +13,7 @@ import type {
   RepositoryRoot,
   RepositorySnapshot,
 } from "../domain/repository";
+import { hostNames, loginOn } from "../domain/host";
 import type { Host } from "../host";
 import { defineSlice } from "./actionSlices";
 import type { ActionSlice } from "./actionSlices";
@@ -79,17 +81,18 @@ export function useOpenPull({
 }): OpenPull {
   const [asking, setAsking] = useState<OpenPullAsk | null>(null);
   const [notice, setNotice] = useState<OpenedPull | null>(null);
-  const github = repository?.overview.github ?? null;
-  const signedIn = host.status?.github;
-  const login = signedIn?.kind === "connected" ? signedIn.login : null;
+  const github = repository
+    ? pullRepository(repository.overview.remotes, hostNames(host.status))
+    : null;
+  const login = github && loginOn(host.status, github.host);
   const remote = snapshot && github ? remoteOf(snapshot.remotes, github) : null;
   const into =
     repository?.overview.branches.find((branch) => branch.role === "default")
       ?.name ?? null;
 
   function offer(branch: Branch): OpenOffer {
-    if (login === null) return SIGN_IN_FIRST;
     if (github === null || remote === null) return NOT_ON_GITHUB;
+    if (login === null) return SIGN_IN_FIRST;
     const head = headOf(branch, remote);
     if (head === null)
       return {

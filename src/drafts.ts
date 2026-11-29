@@ -8,6 +8,7 @@ import type {
   SentWrite,
 } from "./domain/drafts";
 import type { Carried } from "./domain/host";
+import { repositoryKey } from "./domain/repository";
 import type { GitHubRepository, Oid } from "./domain/repository";
 import type { HostClient } from "./host";
 
@@ -103,7 +104,7 @@ const saved: DraftSave = { kind: "saved" };
 const saving: DraftSave = { kind: "saving" };
 
 const pullId = ({ login, repository, number }: DraftsOf) =>
-  `${login} ${repository.owner}/${repository.repo}#${number}`.toLowerCase();
+  `${login} ${repositoryKey(repository)}#${number}`.toLowerCase();
 
 const settled = (draft: Draft): Entry => ({
   anchor: draft.anchor,

@@ -2,11 +2,20 @@
 import { act, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Access, GhProbe, HostRequest, HostStatus } from "../domain/host";
+import type {
+  Access,
+  GhProbe,
+  GitHubHost,
+  HostRequest,
+  HostStatus,
+} from "../domain/host";
 import { createHostClient } from "../host";
+import { githubComHost } from "../test/fixtures";
 import { HostsSettings } from "./HostsSettings";
 
-let status: HostStatus;
+let revision: number;
+/** github.com first, as Rust lists them. */
+let hosts: GitHubHost[];
 let probe: GhProbe;
 let failures: Map<string, { kind: string; message: string }>;
 let sent: HostRequest[];
@@ -14,10 +23,11 @@ let client: ReturnType<typeof createHostClient>;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
+const status = (): HostStatus => ({ revision, hosts });
 const connected = (
   access: Access = "private",
   method: "gh" | "device" = "gh",
-): HostStatus["github"] => ({
+): GitHubHost["github"] => ({
   kind: "connected",
   login: "octo",
   api: "https://api.github.com/",
@@ -37,27 +47,32 @@ const accepted = () =>
 const row = () =>
   container.querySelector(".settings-row")?.textContent?.replace(/\s+/g, " ");
 
+/** `name` changes as `next` says, one revision on. */
+function change(name: string, next: Partial<GitHubHost>) {
+  revision += 1;
+  hosts = hosts.map((each) =>
+    each.host === name ? { ...each, ...next } : each,
+  );
+}
+
 async function answer(request: HostRequest) {
   sent.push(request);
   const failure = failures.get(request.op);
-  if (failure) throw { ...failure, status };
-  const github =
-    request.op === "connectGh"
-      ? connected(probe.kind === "ready" ? probe.access : "private")
-      : request.op === "disconnect"
-        ? ({ kind: "notConnected", ended: null } as const)
-        : null;
-  if (github) status = { ...status, revision: status.revision + 1, github };
+  if (failure) throw { ...failure, status: status() };
+  if (request.op === "connectGh")
+    change(request.host, {
+      github: connected(probe.kind === "ready" ? probe.access : "private"),
+    });
+  if (request.op === "disconnect")
+    change(request.host, { github: { kind: "notConnected", ended: null } });
   if (request.op === "deviceStart" || request.op === "deviceCancel")
-    status = {
-      ...status,
-      revision: status.revision + 1,
+    change(request.host, {
       deviceCode: request.op === "deviceStart" ? prompt : null,
-    };
+    });
   return {
     op: request.op,
     ...(request.op === "probeGh" ? { data: probe } : {}),
-    status,
+    status: status(),
   };
 }
 
@@ -66,9 +81,10 @@ function View() {
   return <HostsSettings host={{ ...view, ...client }} />;
 }
 
-async function show(github?: HostStatus["github"]) {
+async function show(github?: GitHubHost["github"]) {
   if (github) {
-    status = { ...status, revision: 1, github };
+    revision = 1;
+    hosts = [{ ...hosts[0]!, github }, ...hosts.slice(1)];
     await client.refresh();
   }
   await act(async () => root.render(<View />));
@@ -93,12 +109,8 @@ async function click(label: string) {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  status = {
-    revision: 0,
-    github: { kind: "notConnected", ended: null },
-    deviceSignIn: false,
-    deviceCode: null,
-  };
+  revision = 0;
+  hosts = [githubComHost()];
   probe = {
     kind: "ready",
     login: "octo",
@@ -191,7 +203,11 @@ it("asks consent for the probed account and connects as that account", async () 
     "This sign-in covers public repositories only. To add private ones, cancel, run gh auth refresh -h github.com -s repo in a terminal, then sign in again.",
   );
   await click("Sign in as @hubot");
-  expect(sent.at(-1)).toEqual({ op: "connectGh", login: "hubot" });
+  expect(sent.at(-1)).toEqual({
+    op: "connectGh",
+    host: "github.com",
+    login: "hubot",
+  });
   expect(dialog()).toBeNull();
   expect(row()).toBe(
     "@octogithub.com · Public repositories only.GitHub accepted this sign-in just now.Check connectionDisconnect",
@@ -298,7 +314,7 @@ it.each<GhProbe>([
 it("signs in through a browser when the GitHub CLI is missing", async () => {
   const writeText = vi.fn(async () => {});
   vi.stubGlobal("navigator", { clipboard: { writeText } });
-  status.deviceSignIn = true;
+  hosts = [{ ...hosts[0]!, deviceSignIn: true }];
   probe = { kind: "missing" };
   await show({ kind: "notConnected", ended: null });
   await click("Sign in to GitHub");
@@ -306,7 +322,7 @@ it("signs in through a browser when the GitHub CLI is missing", async () => {
   expect(button("Check again").className).toBe("button secondary");
 
   await click("Sign in with a browser");
-  expect(sent.at(-1)).toEqual({ op: "deviceStart" });
+  expect(sent.at(-1)).toEqual({ op: "deviceStart", host: "github.com" });
   expect(dialog()?.querySelector("output")?.textContent).toBe("WDJB-MJHT");
   expect(dialog()?.textContent?.replace(/\s+/g, " ")).toContain(
     `Enter this code on GitHub to connect L1 Git. L1 Git keeps the sign-in in the system keychain. ${promise}`,
@@ -321,12 +337,10 @@ it("signs in through a browser when the GitHub CLI is missing", async () => {
   expect(writeText).toHaveBeenCalledWith("WDJB-MJHT");
   expect(button("Copied")).toBeTruthy();
 
-  status = {
-    ...status,
-    revision: status.revision + 1,
+  change("github.com", {
     github: connected("private", "device"),
     deviceCode: null,
-  };
+  });
   await act(async () => void (await client.refresh()));
   expect(dialog()).toBeNull();
   expect(row()).toContain("@octogithub.com");
@@ -334,7 +348,7 @@ it("signs in through a browser when the GitHub CLI is missing", async () => {
 });
 
 it("offers the browser as a second way when the GitHub CLI is ready, and cancels it on close", async () => {
-  status.deviceSignIn = true;
+  hosts = [{ ...hosts[0]!, deviceSignIn: true }];
   await show({ kind: "notConnected", ended: null });
   await click("Sign in to GitHub");
   expect(button("Sign in as @octo").className).toBe("button primary");
@@ -343,8 +357,8 @@ it("offers the browser as a second way when the GitHub CLI is ready, and cancels
   await click("Cancel");
   expect(dialog()).toBeNull();
   expect(sent.slice(-2)).toEqual([
-    { op: "deviceStart" },
-    { op: "deviceCancel", session: "s1" },
+    { op: "deviceStart", host: "github.com" },
+    { op: "deviceCancel", host: "github.com", session: "s1" },
   ]);
 });
 

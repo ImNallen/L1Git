@@ -119,7 +119,11 @@ export function usePullRequestCheckout({
   focus: Pick<Focus, "refocusIfLost">;
 }): PullRequestCheckout {
   const pull = opened?.read.value ?? null;
-  const head = useMemo(() => (pull ? pullHead(pull) : null), [pull]);
+  const host = opened?.repository.github.host ?? null;
+  const head = useMemo(
+    () => (pull && host ? pullHead(pull, host) : null),
+    [pull, host],
+  );
   const root = opened?.repository.root ?? null;
   const at =
     opened && head && root

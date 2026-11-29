@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use l1_git_host::{Endpoints, GhChoice, Host, HostConfig, Request, VaultChoice, run};
+use l1_git_host::{Endpoints, GhChoice, HostConfig, Hosts, Request, VaultChoice, run};
 use serde_json::{Value, json};
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -16,8 +16,8 @@ const DRAFTS: u32 = 40;
 const DIR: &str = "L1GIT_DRAFTS_TEST_DIR";
 const PROCESS: &str = "L1GIT_DRAFTS_TEST_PROCESS";
 
-fn host(dir: &Path) -> Host {
-    Host::new(HostConfig {
+fn host(dir: &Path) -> Hosts {
+    Hosts::new(HostConfig {
         dir: dir.to_owned(),
         vault: VaultChoice::Memory,
         gh: GhChoice::At(PathBuf::from("/nonexistent/gh")),
@@ -26,11 +26,11 @@ fn host(dir: &Path) -> Host {
     })
 }
 
-fn ask(host: &Host, number: u32, change: Value) -> Result<Value, String> {
+fn ask(host: &Hosts, number: u32, change: Value) -> Result<Value, String> {
     let request: Request = serde_json::from_value(json!({
         "op": "drafts",
         "login": "octo",
-        "repository": {"owner": "octo", "repo": "app"},
+        "repository": {"host": "github.com", "owner": "octo", "repo": "app"},
         "number": number,
         "change": change,
     }))

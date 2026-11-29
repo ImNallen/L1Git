@@ -59,6 +59,19 @@ impl FakeGh {
         .unwrap();
     }
 
+    /// Signed in on `hostname` only, as gh reports a GitHub Enterprise
+    /// Server's account.
+    pub fn signed_in_at(&self, hostname: &str, login: &str) {
+        self.replay("signed-in");
+        fs::write(
+            self.dir.path().join("status.stdout"),
+            format!(
+                r#"{{"hosts":{{"{hostname}":[{{"state":"success","active":true,"host":"{hostname}","login":"{login}","tokenSource":"keyring","scopes":"repo","gitProtocol":"https"}}]}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
     pub fn token(&self, login: &str, token: &str) {
         fs::write(
             self.dir.path().join(format!("token-{login}")),
@@ -365,7 +378,8 @@ fn answer(mut request: tiny_http::Request, world: &Mutex<World>) {
         .map(|header| header.value.as_str().to_owned());
     let mut body = String::new();
     let _ = request.as_reader().read_to_string(&mut body);
-    let graphql = path == "/graphql";
+    // github.com's GraphQL, and a GitHub Enterprise Server's.
+    let graphql = path == "/graphql" || path == "/api/graphql";
     let reply = {
         let mut world = lock(world);
         world.seen.push(Seen {

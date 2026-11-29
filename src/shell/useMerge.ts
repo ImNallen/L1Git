@@ -107,9 +107,9 @@ export function useMerge(
     branch: string;
   } | null>(null);
   // The GitHub is part of the key, so one GitHub's owner/repo can't take
-  // over another's. Only github.com is read today.
-  const methodKey =
-    `github.com/${repository.github.owner}/${repository.github.repo}`.toLowerCase();
+  // over another's.
+  const { host, owner, repo } = repository.github;
+  const methodKey = `${host}/${owner}/${repo}`.toLowerCase();
   const lastMerge = writes.attempts.findLast(
     ({ write }) => write.kind === "merge",
   );

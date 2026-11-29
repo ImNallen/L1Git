@@ -8,6 +8,7 @@ import type { PullRequestCheckout } from "../shell/usePullRequestCheckout";
 import { ChangedFilesSection } from "./ChangedFilesSection";
 import { CheckIcon, CheckTime } from "./PullRequestChecks";
 import { PullRequestMerge } from "./PullRequestMerge";
+import { repositoryTitle } from "../domain/repository";
 import { Ago, Avatar, Bars } from "./PullRequestParts";
 
 const FEW_CHECKS = 4;
@@ -36,7 +37,7 @@ function ChecksAndDetails({
 }) {
   const { value: pull, problem } = read;
   const of = pull ?? summary;
-  const url = pullRequestUrl(repository.github, number);
+  const url = pullRequestUrl(repository, number);
   const loading = pull === null && problem === null;
   const bones = (count: number) => (loading ? <Bars count={count} /> : "–");
   const checks = pull?.checks ?? null;
@@ -83,9 +84,7 @@ function ChecksAndDetails({
         <h3>Details</h3>
         <dl>
           <Fact name="Repository">
-            <span
-              title={`${repository.github.owner}/${repository.github.repo}`}
-            >
+            <span title={repositoryTitle(repository.github)}>
               {repository.name}
             </span>
           </Fact>
@@ -182,7 +181,7 @@ export function PullRequestInspector({
 }) {
   const { repository, number, tab, read, viewer } = opened;
   const { value: pull, problem } = read;
-  const url = pullRequestUrl(repository.github, number);
+  const url = pullRequestUrl(repository, number);
   const loading = pull === null && problem === null;
   const people = pull && reviewers(pull, viewer);
   return (

@@ -92,7 +92,9 @@ struct Fixture {
     vault: Arc<RecordingVault>,
     gh: FakeGh,
     github: FakeGitHub,
-    host: Host,
+    hosts: Hosts,
+    /// github.com's, in `hosts`.
+    host: Arc<Host>,
 }
 
 impl Fixture {
@@ -101,17 +103,19 @@ impl Fixture {
         let vault = Arc::new(RecordingVault::default());
         let gh = FakeGh::new("signed-in");
         let github = FakeGitHub::start();
-        let host = open(dir.path(), &vault, &gh, &github);
+        let hosts = open(dir.path(), &vault, &gh, &github);
+        let host = hosts.get(&HostName::github_com()).unwrap();
         Fixture {
             dir,
             vault,
             gh,
             github,
+            hosts,
             host,
         }
     }
 
-    fn restart(&self) -> Host {
+    fn restart(&self) -> Hosts {
         open(self.dir.path(), &self.vault, &self.gh, &self.github)
     }
 
@@ -128,13 +132,30 @@ impl Fixture {
     }
 }
 
-fn open(dir: &Path, vault: &Arc<RecordingVault>, gh: &FakeGh, github: &FakeGitHub) -> Host {
-    Host::with_vault(
+fn open(dir: &Path, vault: &Arc<RecordingVault>, gh: &FakeGh, github: &FakeGitHub) -> Hosts {
+    Hosts::with_vault(
         dir.to_owned(),
         Endpoints::loopback(&github.url()).unwrap(),
         GhChoice::At(gh.path()),
-        Box::new(Arc::clone(vault)),
+        Arc::new(Arc::clone(vault)),
+        None,
     )
+}
+
+fn github_com(hosts: &Hosts) -> Arc<Host> {
+    hosts.get(&HostName::github_com()).unwrap()
+}
+
+fn disconnect() -> Request {
+    Request::Disconnect {
+        host: HostName::github_com(),
+    }
+}
+
+fn verify() -> Request {
+    Request::Verify {
+        host: HostName::github_com(),
+    }
 }
 
 fn file(dir: &Path) -> Value {
@@ -152,12 +173,12 @@ fn saved_logins(file: &Value) -> Vec<String> {
         .collect()
 }
 
-fn github(host: &Host) -> Value {
-    serde_json::to_value(host.status().github).unwrap()
+fn github(hosts: &Hosts) -> Value {
+    serde_json::to_value(&hosts.status().hosts[0].github).unwrap()
 }
 
-fn connected_as(host: &Host) -> Option<String> {
-    match host.status().github {
+fn connected_as(hosts: &Hosts) -> Option<String> {
+    match hosts.status().hosts.remove(0).github {
         GitHubStatus::Connected(view) => Some(view.login),
         GitHubStatus::NotConnected { .. } => None,
     }
@@ -175,7 +196,7 @@ fn status_never_touches_vault_gh_or_network() {
     let before = fixture.vault.calls().len();
     for _ in 0..3 {
         let status = run(&host, Request::Status {}).unwrap().status;
-        assert!(matches!(status.github, GitHubStatus::Connected(_)));
+        assert!(matches!(status.hosts[0].github, GitHubStatus::Connected(_)));
     }
     assert_eq!(
         fixture.vault.calls().len(),
@@ -185,7 +206,7 @@ fn status_never_touches_vault_gh_or_network() {
     assert!(fixture.gh.calls().is_empty(), "status ran gh");
     assert!(fixture.github.seen().is_empty(), "status called GitHub");
 
-    let _ = run(&host, Request::Verify {});
+    let _ = run(&host, verify());
     assert!(
         fixture.vault.calls().len() > before,
         "verify reads the keychain"
@@ -198,9 +219,11 @@ fn unusable_keychain_fails_before_gh_hands_over_a_token() {
     let fixture = Fixture::new();
     fixture.gh.token("octo", "gho_one");
     fixture.vault.fail("open", KeychainProblem::Unavailable);
-    let request = serde_json::from_value(json!({"op": "connectGh", "login": "octo"})).unwrap();
+    let request =
+        serde_json::from_value(json!({"op": "connectGh", "host": "github.com", "login": "octo"}))
+            .unwrap();
     assert_eq!(
-        kind(run(&fixture.host, request)),
+        kind(run(&fixture.hosts, request)),
         ErrorKind::Keychain {
             problem: KeychainProblem::Unavailable
         }
@@ -245,7 +268,7 @@ fn crash_after_vault_write_is_not_connected() {
         .during_replace(move || fs::create_dir(block).unwrap());
     let failed = fixture.connect("gho_two", "hubot").unwrap_err();
     assert_eq!(failed.kind, ErrorKind::Storage);
-    assert_eq!(connected_as(&fixture.host), None);
+    assert_eq!(connected_as(&fixture.hosts), None);
     assert_eq!(connected_as(&fixture.restart()), None, "a restart agrees");
     assert!(saved_logins(&fixture.file()).is_empty());
     assert_eq!(
@@ -256,7 +279,7 @@ fn crash_after_vault_write_is_not_connected() {
 
     fs::remove_dir(blocker).unwrap();
     fixture.connect("gho_three", "octo").unwrap();
-    assert_eq!(connected_as(&fixture.host).as_deref(), Some("octo"));
+    assert_eq!(connected_as(&fixture.hosts).as_deref(), Some("octo"));
     assert_eq!(
         fixture.vault.tokens(),
         ["gho_three"],
@@ -268,7 +291,7 @@ fn crash_after_vault_write_is_not_connected() {
 fn failed_vault_write_keeps_nothing() {
     let fixture = Fixture::new();
     fixture.connect("gho_one", "octo").unwrap();
-    let before = fixture.host.status().revision;
+    let before = fixture.hosts.status().revision;
     fixture.vault.fail("replace", KeychainProblem::Locked);
     let failed = fixture.connect("gho_two", "octo").unwrap_err();
     assert_eq!(
@@ -277,9 +300,9 @@ fn failed_vault_write_keeps_nothing() {
             problem: KeychainProblem::Locked
         }
     );
-    assert_eq!(connected_as(&fixture.host), None);
+    assert_eq!(connected_as(&fixture.hosts), None);
     assert!(saved_logins(&fixture.file()).is_empty());
-    assert!(fixture.host.status().revision > before);
+    assert!(fixture.hosts.status().revision > before);
 }
 
 #[test]
@@ -290,10 +313,10 @@ fn disconnect_is_idempotent_and_clears_orphans() {
         .vault
         .replace(api.api(), &Token::parse("gho_orphan").unwrap())
         .unwrap();
-    run(&fixture.host, Request::Disconnect {}).unwrap();
+    run(&fixture.hosts, disconnect()).unwrap();
     assert!(fixture.vault.tokens().is_empty());
-    run(&fixture.host, Request::Disconnect {}).unwrap();
-    assert_eq!(connected_as(&fixture.host), None);
+    run(&fixture.hosts, disconnect()).unwrap();
+    assert_eq!(connected_as(&fixture.hosts), None);
 }
 
 #[test]
@@ -301,7 +324,7 @@ fn disconnect_keychain_failure_still_disconnects() {
     let fixture = Fixture::new();
     fixture.connect("gho_one", "octo").unwrap();
     fixture.vault.fail("delete", KeychainProblem::Locked);
-    let failed = run(&fixture.host, Request::Disconnect {}).unwrap_err();
+    let failed = run(&fixture.hosts, disconnect()).unwrap_err();
     assert_eq!(
         failed.kind,
         ErrorKind::Keychain {
@@ -309,13 +332,13 @@ fn disconnect_keychain_failure_still_disconnects() {
         }
     );
     assert_eq!(
-        serde_json::to_value(&failed.status.github).unwrap(),
+        serde_json::to_value(&failed.status.hosts[0].github).unwrap(),
         json!({"kind": "notConnected", "ended": null})
     );
     assert!(saved_logins(&fixture.file()).is_empty());
 
     fixture.vault.heal();
-    run(&fixture.host, Request::Disconnect {}).unwrap();
+    run(&fixture.hosts, disconnect()).unwrap();
     assert!(
         fixture.vault.tokens().is_empty(),
         "disconnecting again removes it"
@@ -332,7 +355,7 @@ fn stale_401_cannot_sign_out_a_newer_connection() {
         Err::<(), _>(ApiError::Unauthorized)
     });
     assert_eq!(stale.unwrap_err().kind, ErrorKind::SignedOut);
-    assert_eq!(connected_as(host).as_deref(), Some("octo"));
+    assert_eq!(connected_as(&fixture.hosts).as_deref(), Some("octo"));
     assert_eq!(saved_logins(&fixture.file()), ["octo"]);
     assert_eq!(fixture.vault.tokens(), ["gho_two"]);
 }
@@ -341,7 +364,7 @@ fn stale_401_cannot_sign_out_a_newer_connection() {
 fn a_read_asks_nothing_more_once_its_connection_ended() {
     let fixture = Fixture::new();
     for end in [
-        |fixture: &Fixture| drop(run(&fixture.host, Request::Disconnect {}).unwrap()),
+        |fixture: &Fixture| drop(run(&fixture.hosts, disconnect()).unwrap()),
         |fixture: &Fixture| fixture.connect("gho_two", "hubot").unwrap(),
     ] {
         fixture.connect("gho_one", "octo").unwrap();
@@ -361,7 +384,7 @@ fn a_question_is_never_sent_once_its_connection_ended() {
     let fixture = Fixture::new();
     fixture.connect("gho_one", "octo").unwrap();
     let read = fixture.host.with_github(|github| {
-        drop(run(&fixture.host, Request::Disconnect {}).unwrap());
+        drop(run(&fixture.hosts, disconnect()).unwrap());
         github
             .graphql::<Value>("{ viewer { login } }", json!({}))
             .map(drop)
@@ -370,8 +393,8 @@ fn a_question_is_never_sent_once_its_connection_ended() {
     assert!(fixture.github.questions().is_empty());
 }
 
-fn open_pull_requests(host: &Host) -> ErrorKind {
-    let request = json!({"op": "pullRequests", "repository": {"owner": "octo", "repo": "app"}, "list": "open"});
+fn open_pull_requests(host: &Hosts) -> ErrorKind {
+    let request = json!({"op": "pullRequests", "repository": {"host": "github.com", "owner": "octo", "repo": "app"}, "list": "open"});
     kind(run(host, serde_json::from_value(request).unwrap()))
 }
 
@@ -383,18 +406,20 @@ fn a_port_nobody_listens_on_is_unreachable() {
         .unwrap()
         .port();
     let fixture = Fixture::new();
-    let host = Host::with_vault(
+    let hosts = Hosts::with_vault(
         fixture.dir.path().to_owned(),
         Endpoints::loopback(&format!("http://127.0.0.1:{port}/")).unwrap(),
         GhChoice::At(fixture.gh.path()),
-        Box::new(Arc::clone(&fixture.vault)),
+        Arc::new(Arc::clone(&fixture.vault)),
+        None,
     );
+    let host = github_com(&hosts);
     host.commit(
         &host.lock_writes(),
         Verified::assume("gho_one", "octo", 1, Access::Private),
     )
     .unwrap();
-    assert_eq!(open_pull_requests(&host), ErrorKind::Unreachable);
+    assert_eq!(open_pull_requests(&hosts), ErrorKind::Unreachable);
 }
 
 #[test]
@@ -402,7 +427,7 @@ fn a_question_github_heard_and_never_answered_is_unanswered() {
     let fixture = Fixture::new();
     fixture.connect("gho_one", "octo").unwrap();
     fixture.github.silence();
-    assert_eq!(open_pull_requests(&fixture.host), ErrorKind::Unanswered);
+    assert_eq!(open_pull_requests(&fixture.hosts), ErrorKind::Unanswered);
     assert_eq!(fixture.github.questions().len(), 1, "it was sent once");
 }
 
@@ -411,10 +436,10 @@ fn missing_token_forgets_with_ended_token_missing() {
     let fixture = Fixture::new();
     fixture.connect("gho_one", "octo").unwrap();
     fixture.vault.items.lock().unwrap().clear();
-    let failed = run(&fixture.host, Request::Verify {}).unwrap_err();
+    let failed = run(&fixture.hosts, verify()).unwrap_err();
     assert_eq!(failed.kind, ErrorKind::SignedOut);
     assert_eq!(
-        serde_json::to_value(&failed.status.github).unwrap(),
+        serde_json::to_value(&failed.status.hosts[0].github).unwrap(),
         json!({"kind": "notConnected", "ended": {"login": "octo", "reason": "tokenMissing"}})
     );
     assert!(saved_logins(&fixture.file()).is_empty());
@@ -427,12 +452,12 @@ fn locked_keychain_on_use_keeps_connection() {
     fixture.connect("gho_one", "octo").unwrap();
     fixture.vault.fail("read", KeychainProblem::Locked);
     assert_eq!(
-        kind(run(&fixture.host, Request::Verify {})),
+        kind(run(&fixture.hosts, verify())),
         ErrorKind::Keychain {
             problem: KeychainProblem::Locked
         }
     );
-    assert_eq!(connected_as(&fixture.host).as_deref(), Some("octo"));
+    assert_eq!(connected_as(&fixture.hosts).as_deref(), Some("octo"));
     assert_eq!(saved_logins(&fixture.file()), ["octo"]);
 }
 
@@ -441,12 +466,9 @@ fn revoked_token_forgets_the_connection() {
     let fixture = Fixture::new();
     fixture.connect("gho_one", "octo").unwrap();
     fixture.github.answer("gho_one", Reply::bad_credentials());
+    assert_eq!(kind(run(&fixture.hosts, verify())), ErrorKind::SignedOut);
     assert_eq!(
-        kind(run(&fixture.host, Request::Verify {})),
-        ErrorKind::SignedOut
-    );
-    assert_eq!(
-        github(&fixture.host),
+        github(&fixture.hosts),
         json!({"kind": "notConnected", "ended": {"login": "octo", "reason": "revoked"}})
     );
     assert!(
@@ -460,11 +482,12 @@ fn revoked_token_forgets_the_connection() {
 fn unreadable_file_is_rewritten_by_connect_and_dismissed_by_disconnect() {
     let fixture = Fixture::new();
     fs::write(fixture.dir.path().join("host.json"), "not json").unwrap();
-    let host = fixture.restart();
+    let hosts = fixture.restart();
     assert_eq!(
-        github(&host),
+        github(&hosts),
         json!({"kind": "notConnected", "ended": {"login": null, "reason": "unreadable"}})
     );
+    let host = github_com(&hosts);
     host.commit(
         &host.lock_writes(),
         Verified::assume("gho_one", "octo", 1, Access::Private),
@@ -474,10 +497,137 @@ fn unreadable_file_is_rewritten_by_connect_and_dismissed_by_disconnect() {
 
     let fixture = Fixture::new();
     fs::write(fixture.dir.path().join("host.json"), "not json").unwrap();
-    run(&fixture.restart(), Request::Disconnect {}).unwrap();
+    run(&fixture.restart(), disconnect()).unwrap();
     assert_eq!(
         github(&fixture.restart()),
         json!({"kind": "notConnected", "ended": null}),
         "disconnect dismisses the notice for good"
     );
+}
+
+fn keys(vault: &RecordingVault) -> Vec<String> {
+    let mut keys: Vec<String> = vault.items.lock().unwrap().keys().cloned().collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn each_github_keeps_its_own_keychain_item() {
+    let fixture = Fixture::new();
+    let server = FakeGitHub::start();
+    fixture.hosts.add(&server.url(), None).unwrap();
+    let name = HostName::try_from("127.0.0.1".to_owned()).unwrap();
+    let enterprise = fixture.hosts.get(&name).unwrap();
+    fixture.connect("gho_github", "octo").unwrap();
+    enterprise
+        .commit(
+            &enterprise.lock_writes(),
+            Verified::assume("gho_server", "octo", 7, Access::Private),
+        )
+        .unwrap();
+    let github_api = fixture.github.url();
+    let server_api = format!("{}api/v3/", server.url());
+    let mut both = vec![github_api.clone(), server_api.clone()];
+    both.sort();
+    assert_eq!(keys(&fixture.vault), both);
+    assert_eq!(
+        fixture.vault.items.lock().unwrap()[&server_api],
+        "gho_server"
+    );
+
+    run(&fixture.hosts, Request::Disconnect { host: name.clone() }).unwrap();
+    assert_eq!(keys(&fixture.vault), std::slice::from_ref(&github_api));
+    assert_eq!(connected_as(&fixture.hosts).as_deref(), Some("octo"));
+
+    enterprise
+        .commit(
+            &enterprise.lock_writes(),
+            Verified::assume("gho_server", "octo", 7, Access::Private),
+        )
+        .unwrap();
+    run(&fixture.hosts, Request::RemoveHost { host: name.clone() }).unwrap();
+    assert_eq!(
+        keys(&fixture.vault),
+        [github_api],
+        "removing a server deletes its sign-in"
+    );
+    let late = enterprise.commit(
+        &enterprise.lock_writes(),
+        Verified::assume("gho_late", "octo", 7, Access::Private),
+    );
+    assert_eq!(late.unwrap_err().kind, ErrorKind::UnknownHost);
+    assert!(
+        !fixture.vault.tokens().contains(&"gho_late".to_owned()),
+        "a sign-in that lands after removal keeps nothing"
+    );
+}
+
+#[test]
+fn removing_a_server_keeps_it_while_its_sign_in_stays_in_the_keychain() {
+    let fixture = Fixture::new();
+    let server = FakeGitHub::start();
+    fixture.hosts.add(&server.url(), None).unwrap();
+    let name = HostName::try_from("127.0.0.1".to_owned()).unwrap();
+    let enterprise = fixture.hosts.get(&name).unwrap();
+    enterprise
+        .commit(
+            &enterprise.lock_writes(),
+            Verified::assume("gho_server", "octo", 7, Access::Private),
+        )
+        .unwrap();
+    fixture.vault.fail("delete", KeychainProblem::Locked);
+    let failed = run(&fixture.hosts, Request::RemoveHost { host: name.clone() }).unwrap_err();
+    assert_eq!(
+        failed.kind,
+        ErrorKind::Keychain {
+            problem: KeychainProblem::Locked
+        }
+    );
+    assert_eq!(
+        failed.status.hosts.len(),
+        2,
+        "it stays, so removing can be tried again"
+    );
+    fixture.vault.heal();
+    run(&fixture.hosts, Request::RemoveHost { host: name }).unwrap();
+    assert_eq!(fixture.hosts.status().hosts.len(), 1);
+    assert!(fixture.vault.tokens().is_empty());
+}
+
+/// An install from before GitHub Enterprise Server: github.com's `host.json`
+/// at version 1 and its keychain item under `https://api.github.com/`.
+#[test]
+fn a_github_com_sign_in_from_before_stays_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("host.json"),
+        r#"{"version":1,"connections":[{"api":"https://api.github.com/","login":"octo","userId":1,"method":"device","access":"private","connectedAt":1,"generation":1}]}"#,
+    )
+    .unwrap();
+    let vault = Arc::new(RecordingVault::default());
+    vault.items.lock().unwrap().insert(
+        "https://api.github.com/".to_owned(),
+        "gho_before".to_owned(),
+    );
+    let gh = FakeGh::new("signed-in");
+    let hosts = Hosts::with_vault(
+        dir.path().to_owned(),
+        Endpoints::github_com(),
+        GhChoice::At(gh.path()),
+        Arc::new(Arc::clone(&vault)),
+        None,
+    );
+    let status = hosts.status();
+    assert_eq!(status.hosts.len(), 1);
+    assert_eq!(status.hosts[0].host, "github.com");
+    assert_eq!(status.hosts[0].web, "https://github.com/");
+    assert_eq!(connected_as(&hosts).as_deref(), Some("octo"));
+    let host = github_com(&hosts);
+    let (generation, _) = host.connection().unwrap();
+    assert!(
+        host.as_connection(generation, |_| ()).is_ok(),
+        "the token is read where it was kept"
+    );
+    assert_eq!(connected_as(&hosts).as_deref(), Some("octo"));
+    assert_eq!(keys(&vault), ["https://api.github.com/"]);
 }

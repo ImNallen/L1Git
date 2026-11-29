@@ -1,7 +1,14 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { hostErrorSchema, hostResponseSchema, hostRoute } from "./domain/host";
+import {
+  hostErrorSchema,
+  hostOf,
+  hostResponseSchema,
+  hostRoute,
+} from "./domain/host";
 import type {
   GhProbe,
+  GitHubHost,
+  HostAdd,
   HostCheck,
   HostCommand,
   HostDrafts,
@@ -20,10 +27,17 @@ import { Unsent, send } from "./transport";
 
 type Op = HostCommand["op"];
 type Busy = Exclude<Op, "status" | "devicePoll">;
-type HostView = {
-  status: HostStatus | null;
+/** What a sign-in screen shows for one GitHub while L1 Git asks it. */
+export type HostLocal = {
   probe: GhProbe | null;
   busy: Busy | null;
+  problem: string | null;
+};
+type HostView = {
+  status: HostStatus | null;
+  /** By host name. A host with none is idle. */
+  local: ReadonlyMap<string, HostLocal>;
+  /** Why the status itself could not be read. */
   problem: string | null;
 };
 type HostTransport = (request: HostRequest) => Promise<unknown>;
@@ -31,6 +45,8 @@ type Reply<R extends HostRequest> = Extract<HostResponse, { op: R["op"] }>;
 type Exchanged<R extends HostRequest> =
   | { ok: true; reply: Reply<R> }
   | { ok: false; problem: HostProblem };
+
+const idle: HostLocal = { probe: null, busy: null, problem: null };
 
 function answers<R extends HostRequest>(
   request: R,
@@ -54,41 +70,64 @@ const unheard =
 const unheardOpening =
   "L1 Git sent this to its GitHub connection and did not hear back, so the pull request may already be open. L1 Git looks for it on GitHub before it sends anything again.";
 
+/** Rust answers a request for a host that is gone before it sends anything. */
+const neverSent = (problem: HostProblem) =>
+  (problem.kind === "transport" && problem.unsent === true) ||
+  problem.kind === "unknownHost";
+
 export function createHostClient(transport: HostTransport) {
-  let view: HostView = {
-    status: null,
-    probe: null,
-    busy: null,
-    problem: null,
-  };
-  const running = new Map<Op, Promise<boolean>>();
+  let view: HostView = { status: null, local: new Map(), problem: null };
+  const running = new Map<string, Promise<boolean>>();
   const listeners = new Set<() => void>();
-  let poll: ReturnType<typeof setTimeout> | undefined;
+  const polls = new Map<string, ReturnType<typeof setTimeout>>();
   let announced: number | undefined;
   function update(next: Partial<HostView>) {
     view = { ...view, ...next };
     announced = view.status?.revision;
     listeners.forEach((listener) => listener());
   }
-  function schedulePoll(minimumMs = 0) {
-    clearTimeout(poll);
-    const prompt = view.status?.deviceCode;
+  /** What one host's screen shows, or for `null` the status's own problem.
+   * `update` tells the listeners. */
+  function put(host: string | null, next: Partial<HostLocal>) {
+    if (host === null) {
+      if (next.problem !== undefined) view = { ...view, problem: next.problem };
+      return;
+    }
+    const local = new Map(view.local);
+    view = {
+      ...view,
+      local: local.set(host, { ...(local.get(host) ?? idle), ...next }),
+    };
+  }
+  function schedulePoll(host: string, minimumMs = 0) {
+    clearTimeout(polls.get(host));
+    polls.delete(host);
+    const prompt = hostOf(view.status, host)?.deviceCode;
     if (prompt)
-      poll = setTimeout(
-        () => void runOnce({ op: "devicePoll", session: prompt.session }),
-        Math.max(prompt.pollAfterMs, minimumMs),
+      polls.set(
+        host,
+        setTimeout(
+          () =>
+            void runOnce({ op: "devicePoll", host, session: prompt.session }),
+          Math.max(prompt.pollAfterMs, minimumMs),
+        ),
       );
   }
   function accept(status: HostStatus) {
     if (view.status && status.revision < view.status.revision) return;
     view = { ...view, status };
-    schedulePoll();
+    for (const host of polls.keys())
+      if (!hostOf(status, host)?.deviceCode) schedulePoll(host);
+    for (const { host } of status.hosts) schedulePoll(host);
   }
-  function busy() {
+  function busy(host: string) {
+    const prefix = `${host} `;
     return (
-      [...running.keys()].findLast(
-        (op): op is Busy => op !== "status" && op !== "devicePoll",
-      ) ?? null
+      [...running.keys()]
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length) as Op)
+        .findLast((op): op is Busy => op !== "status" && op !== "devicePoll") ??
+      null
     );
   }
 
@@ -121,28 +160,33 @@ export function createHostClient(transport: HostTransport) {
   }
 
   function runOnce(body: HostCommand): Promise<boolean> {
-    const current = running.get(body.op);
+    const host = body.op === "status" ? null : body.host;
+    const key = host === null ? body.op : `${host} ${body.op}`;
+    const current = running.get(key);
     if (current) return current;
     const call = exchange(body)
       .then((outcome) => {
         if (outcome.ok) {
           if (outcome.reply.op === "probeGh")
-            view = { ...view, probe: outcome.reply.data };
+            put(host, { probe: outcome.reply.data });
           return true;
         }
         const { kind, message } = outcome.problem;
         const explained = kind === "signedOut" || kind === "notConnected";
-        view = { ...view, problem: explained ? null : message };
+        put(host, { problem: explained ? null : message });
         if (kind === "transport" && body.op === "devicePoll")
-          schedulePoll(unreachableRetryMs);
+          schedulePoll(body.host, unreachableRetryMs);
         return false;
       })
       .finally(() => {
-        running.delete(body.op);
-        update({ busy: busy() });
+        running.delete(key);
+        if (host !== null) put(host, { busy: busy(host) });
+        update({});
       });
-    running.set(body.op, call);
-    update({ busy: busy(), problem: null });
+    running.set(key, call);
+    put(host, { problem: null });
+    if (host !== null) put(host, { busy: busy(host) });
+    update({});
     return call;
   }
 
@@ -170,9 +214,8 @@ export function createHostClient(transport: HostTransport) {
     if (view.status?.revision !== announced) update({});
     if (exchanged.ok) return exchanged.reply.data;
     const { problem } = exchanged;
-    const unsent = problem.kind === "transport" && problem.unsent;
     return {
-      written: unsent
+      written: neverSent(problem)
         ? {
             kind: "notSent",
             message: `L1 Git sent nothing. ${problem.message}`,
@@ -194,18 +237,45 @@ export function createHostClient(transport: HostTransport) {
     if (view.status?.revision !== announced) update({});
     if (exchanged.ok) return exchanged.reply.data;
     const { problem } = exchanged;
-    return problem.kind === "transport" && problem.unsent
+    return neverSent(problem)
       ? { kind: "notSent", message: `L1 Git sent nothing. ${problem.message}` }
       : { kind: "unknown", message: unheardOpening };
   }
 
-  function cancelDevice(): Promise<boolean> {
-    const starting = running.get("deviceStart");
-    if (starting) return starting.then(cancelDevice);
-    const prompt = view.status?.deviceCode;
+  function cancelDevice(host: string): Promise<boolean> {
+    const starting = running.get(`${host} deviceStart`);
+    if (starting) return starting.then(() => cancelDevice(host));
+    const prompt = hostOf(view.status, host)?.deviceCode;
     return prompt
-      ? runOnce({ op: "deviceCancel", session: prompt.session })
+      ? runOnce({ op: "deviceCancel", host, session: prompt.session })
       : Promise.resolve(true);
+  }
+
+  /** Each host's sign-in steps, made once, so a screen can hold on to them. */
+  const actions = new Map<string, HostActions>();
+  function on(host: string): HostActions {
+    const made = actions.get(host) ?? {
+      probeGh: () => runOnce({ op: "probeGh", host }),
+      connectGh: (login: string) => runOnce({ op: "connectGh", host, login }),
+      verify: () => runOnce({ op: "verify", host }),
+      disconnect: () => runOnce({ op: "disconnect", host }),
+      startDevice: () => runOnce({ op: "deviceStart", host }),
+      cancelDevice: () => cancelDevice(host),
+      remove: () => runOnce({ op: "removeHost", host }),
+      dismiss: () => {
+        put(host, { probe: null, problem: null });
+        update({});
+      },
+    };
+    actions.set(host, made);
+    return made;
+  }
+
+  /** Null once the server is in Hosts, else what Rust or the bridge said. */
+  async function addHost(url: string, clientId: string | null) {
+    const exchanged = await exchange<HostAdd>({ op: "addHost", url, clientId });
+    update({});
+    return exchanged.ok ? null : exchanged.problem.message;
   }
 
   return {
@@ -223,14 +293,38 @@ export function createHostClient(transport: HostTransport) {
       write({ op: "sendAgain", ...request }),
     openPull,
     refresh: () => runOnce({ op: "status" }),
-    probeGh: () => runOnce({ op: "probeGh" }),
-    connectGh: (login: string) => runOnce({ op: "connectGh", login }),
-    verify: () => runOnce({ op: "verify" }),
-    disconnect: () => runOnce({ op: "disconnect" }),
-    startDevice: () => runOnce({ op: "deviceStart" }),
-    cancelDevice,
-    dismiss: () => update({ probe: null, problem: null }),
-    dispose: () => clearTimeout(poll),
+    on,
+    addHost,
+    dispose: () => polls.forEach((poll) => clearTimeout(poll)),
+  };
+}
+
+type HostActions = {
+  probeGh: () => Promise<boolean>;
+  connectGh: (login: string) => Promise<boolean>;
+  verify: () => Promise<boolean>;
+  disconnect: () => Promise<boolean>;
+  startDevice: () => Promise<boolean>;
+  cancelDevice: () => Promise<boolean>;
+  /** Forgets a GitHub Enterprise Server, signing out first. */
+  remove: () => Promise<boolean>;
+  dismiss: () => void;
+};
+
+/** One GitHub as its sign-in screens see it: its status, what L1 Git is
+ * asking it, and the steps to take. */
+export type SignIn = HostActions &
+  HostLocal & { host: string; status: GitHubHost | null };
+
+export function signInTo(
+  host: Pick<HostClient, "on"> & Pick<HostView, "status" | "local">,
+  name: string,
+): SignIn {
+  return {
+    host: name,
+    status: hostOf(host.status, name),
+    ...(host.local.get(name) ?? idle),
+    ...host.on(name),
   };
 }
 

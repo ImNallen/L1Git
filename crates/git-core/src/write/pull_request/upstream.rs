@@ -29,8 +29,8 @@ impl Upstream {
             RepositoryError::new(
                 ErrorKind::GitFailed,
                 format!(
-                    "No remote of this repository is github.com/{}/{}, so L1 Git cannot fetch the pull request.",
-                    pull.github.owner, pull.github.repo
+                    "No remote of this repository is {}/{}/{}, so L1 Git cannot fetch the pull request.",
+                    pull.github.host, pull.github.owner, pull.github.repo
                 ),
             )
         })

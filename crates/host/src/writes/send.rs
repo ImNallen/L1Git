@@ -119,12 +119,9 @@ impl GitHub<'_> {
         input: Value,
         echo: fn(&Value) -> E,
     ) -> Written<E> {
-        let Ok(url) = self.url("graphql") else {
-            return not_sent("L1 Git could not make GitHub's address, so it sent nothing.");
-        };
         let request = self
             .http
-            .post(url)
+            .post(self.graphql_url())
             .header(ACCEPT, "application/json")
             .header(CONTENT_TYPE, "application/json")
             .body(json!({"query": document, "variables": {"input": input}}).to_string());

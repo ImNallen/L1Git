@@ -32,7 +32,9 @@ import type {
   ReadOf,
   SavedRepositories,
 } from "../domain/pullRequestList";
+import { loginOn } from "../domain/host";
 import type { HostProblem } from "../domain/host";
+import { repositoryKey } from "../domain/repository";
 import type { GitHubRepository } from "../domain/repository";
 import type { RecentRepository } from "../domain/recents";
 import type { FetchInterval } from "../fetchSettings";
@@ -197,8 +199,8 @@ export function usePullRequests({
   const account = signIn(host.status);
   const mergedShown = shown && listOf(choices.view) === "recentlyMerged";
   const saved = useMemo(
-    () => savedRepositories(entries, overview),
-    [entries, overview],
+    () => savedRepositories(entries, overview, host.status),
+    [entries, overview, host.status],
   );
   const { listed } = saved;
   const readOf: ReadOf = useCallback(
@@ -238,11 +240,16 @@ export function usePullRequests({
     refresh();
   }
 
-  const github = host.status?.github;
-  const viewer = github?.kind === "connected" ? github.login : null;
+  const viewer =
+    asked === null ? null : loginOn(host.status, asked.repository.github.host);
   // Its repository is no longer saved, or another of its saved clones now
   // comes first, as after its first one was removed.
-  const now = asked && listed.find(({ key }) => key === asked.repository.key);
+  // One on a GitHub that signed out stays asked, and shows once it signs in.
+  const now =
+    asked &&
+    [...listed, ...saved.signedOut].find(
+      ({ key }) => key === asked.repository.key,
+    );
   if (asked !== null && !saved.opening && !now) setAsked(null);
   if (asked !== null && now && now.root !== asked.repository.root)
     setAsked({ ...asked, repository: now });
@@ -252,7 +259,7 @@ export function usePullRequests({
     details,
     account,
     reread: ({ repository, number }) => {
-      const key = `${repository.owner}/${repository.repo}`.toLowerCase();
+      const key = repositoryKey(repository);
       const listing = listed.find((each) => each.key === key);
       if (listing)
         queue.addFirst({ repository: listing, number }, { again: true });
@@ -415,7 +422,7 @@ export function usePullRequests({
       pullRequestsRef.current?.focus();
     },
     show: (github, number) => {
-      const key = `${github.owner}/${github.repo}`.toLowerCase();
+      const key = repositoryKey(github);
       const repository = listed.find((each) => each.key === key);
       if (!repository) return;
       flushSync(() => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { hostRoute } from "./domain/host";
-import type { HostStatus } from "./domain/host";
+import type { GitHubHost } from "./domain/host";
 import type { Anchor } from "./domain/drafts";
 import type { PullWrite } from "./domain/pullRequestWrites";
 import { rootSchema } from "./domain/repository";
@@ -14,11 +14,12 @@ import type { PullOf } from "./pullRequestWrites";
 import { createBridge, pullKey } from "./test/fakeBridge";
 import type { Bridge } from "./test/fakeBridge";
 import { applyLater } from "./test/fakeWrites";
+import { withGitHubCom } from "./test/fixtures";
 import { page, pull } from "./test/pullRequests";
 import { send } from "./transport";
 
 const HEAD = "1".repeat(40) as Oid;
-const repository = { owner: "octo", repo: "pin" };
+const repository = { host: "github.com", owner: "octo", repo: "pin" };
 const one: PullOf = { repository, number: 1 };
 const two: PullOf = { repository, number: 2 };
 const of = { login: "octo", ...one };
@@ -37,7 +38,7 @@ const merge: PullWrite = {
   body: null,
 };
 
-const connected = (connectedAt: number): HostStatus["github"] => ({
+const connected = (connectedAt: number): GitHubHost["github"] => ({
   kind: "connected",
   login: "octo",
   api: "https://api.github.com/",
@@ -53,7 +54,7 @@ beforeEach(() => {
   const { host } = bridge.world;
   host.details.set(pullKey("octo/pin", 1), pull(1));
   host.details.set(pullKey("octo/pin", 2), pull(2));
-  host.status = { ...host.status, github: connected(1) };
+  host.status = withGitHubCom(host.status, connected(1));
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -67,6 +68,7 @@ async function window(task: () => (() => void) | null = () => () => {}) {
     name: "pin",
     root: rootSchema.parse("/work/pin"),
     github: repository,
+    web: "https://github.com/octo/pin/",
   };
   const queue = createReadQueue(async (request) => {
     if ("number" in request)
@@ -170,11 +172,10 @@ it("shows what may have posted after signing in again, in a new window or after 
   await comment(first, "Thanks!");
   await vi.waitFor(() => expect(asked("check")).toBe(1));
 
-  bridge.world.host.status = {
-    ...bridge.world.host.status,
-    revision: bridge.world.host.status.revision + 1,
-    github: connected(2),
-  };
+  bridge.world.host.status = withGitHubCom(
+    bridge.world.host.status,
+    connected(2),
+  );
   await first.host.refresh();
   await first.drafts.load(of);
   expect(state(first)).toMatchObject({ kind: "unknown", kept: true });
@@ -349,7 +350,7 @@ it("sends nothing while signed out or while an update waits to restart, and keep
   await answer.arrived;
   const heard = vi.fn();
   writes.subscribe(heard);
-  await host.disconnect();
+  await host.on("github.com").disconnect();
   expect(heard, "a sign-in change is a change").toHaveBeenCalled();
   expect(writes.send(one, said("Hi"))).toBe("signedOut");
   expect(writes.attempts(one)).toEqual([]);

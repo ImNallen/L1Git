@@ -12,7 +12,7 @@ impl Host {
         let writer = self.lock_writes();
         self.vault.open().map_err(keychain)?;
         let token = self.gh.token(&login)?;
-        let verified = github::verify(self.http.client()?, self.endpoints.api(), Method::Gh, token)
+        let verified = github::verify(self.http.client()?, &self.endpoints, Method::Gh, token)
             .map_err(api_failure)?;
         if verified.login() != &login {
             return Err(Failure::new(

@@ -4,21 +4,22 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Anchor } from "../domain/drafts";
 import { hostRoute } from "../domain/host";
-import type { HostStatus } from "../domain/host";
+import type { GitHubHost } from "../domain/host";
 import type { Oid } from "../domain/repository";
 import { createHostClient } from "../host";
 import { createPullRequests, signIn } from "../pullRequests";
 import { createBridge, pullKey } from "../test/fakeBridge";
 import type { Bridge } from "../test/fakeBridge";
+import { withGitHubCom } from "../test/fixtures";
 import { pull } from "../test/pullRequests";
 import { send } from "../transport";
 import { usePullDrafts, usePullWrites, usePullWriting } from "./usePullWriting";
 import type { PullWriting } from "./usePullWriting";
 
 const HEAD = "1".repeat(40) as Oid;
-const repository = { owner: "octo", repo: "pin" };
+const repository = { host: "github.com", owner: "octo", repo: "pin" };
 const conversation: Anchor = { kind: "conversation" };
-const connected = (connectedAt: number): HostStatus["github"] => ({
+const connected = (connectedAt: number): GitHubHost["github"] => ({
   kind: "connected",
   login: "octo",
   api: "https://api.github.com/",
@@ -67,10 +68,10 @@ beforeEach(async () => {
   bridge = createBridge();
   vi.stubGlobal("fetch", bridge.fetch);
   bridge.world.host.details.set(pullKey("octo/pin", 1), pull(1));
-  bridge.world.host.status = {
-    ...bridge.world.host.status,
-    github: connected(1),
-  };
+  bridge.world.host.status = withGitHubCom(
+    bridge.world.host.status,
+    connected(1),
+  );
   host = createHostClient((request) => send(hostRoute, request));
   await host.refresh();
   details = createPullRequests(host).details;
@@ -95,13 +96,13 @@ it("keeps one drafts store and one writes store per sign-in, and none while sign
   await act(async () => root.render(<Shell />));
   expect(rendered.at(-1), "another render keeps them").toBe(first);
 
-  await act(() => host.disconnect());
+  await act(() => host.on("github.com").disconnect());
   expect(rendered.at(-1), "signing out drops them").toBeNull();
 
-  bridge.world.host.status = {
-    ...bridge.world.host.status,
-    github: connected(2),
-  };
+  bridge.world.host.status = withGitHubCom(
+    bridge.world.host.status,
+    connected(2),
+  );
   await act(() => host.refresh());
   const second = rendered.at(-1);
   expect(second).not.toBeNull();

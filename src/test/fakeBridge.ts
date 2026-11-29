@@ -13,6 +13,7 @@ import type {
 } from "../domain/repository";
 import type {
   GhProbe,
+  GitHubHost,
   HostOpenPull,
   HostProblem,
   HostStatus,
@@ -23,6 +24,7 @@ import type {
   PullRequestList,
   PullRequests,
 } from "../domain/pullRequest";
+import { repositoryTitle } from "../domain/repository";
 import type { GitHubRepository } from "../domain/repository";
 import {
   rangeFilesSchema,
@@ -55,6 +57,7 @@ import {
   editableConflict,
   featureStatus,
   history,
+  githubComHost,
   idleMerge,
   mergeReviewFor,
   noUpstream,
@@ -127,8 +130,9 @@ export type World = {
 export const pullsKey = (name: string, list: PullRequestList) =>
   `${name} ${list}`;
 export const pullKey = (name: string, number: number) => `${name}#${number}`;
-const repositoryName = ({ owner, repo }: GitHubRepository) =>
-  `${owner}/${repo}`;
+/** `owner/repo` on github.com, after the host elsewhere. */
+const repositoryName = (repository: GitHubRepository) =>
+  repositoryTitle(repository);
 
 export const FAKE_HOME = "/fixture/home";
 
@@ -177,12 +181,7 @@ export function createWorld(): World {
       ],
     ]),
     host: {
-      status: {
-        revision: 1,
-        github: { kind: "notConnected", ended: null },
-        deviceSignIn: false,
-        deviceCode: null,
-      },
+      status: { revision: 1, hosts: [githubComHost()] },
       probe: {
         kind: "ready",
         login: "octo",
@@ -490,17 +489,49 @@ const hostHandlers: Record<
   verify: () => undefined,
   probeGh: (_, host) => host.probe,
   connectGh: (request, host) => {
+    signs(host, String(request.host), {
+      kind: "connected",
+      login: String(request.login),
+      api: "https://api.github.com/",
+      method: "gh",
+      access: host.probe.kind === "ready" ? host.probe.access : "private",
+      connectedAt: 1_700_000_000,
+    });
+    return undefined;
+  },
+  addHost: (request, host) => {
+    const url = String(request.url);
+    const server = URL.canParse(url) ? new URL(url) : null;
+    if (server?.protocol !== "https:" || server.pathname !== "/")
+      throw new HostRefusal({
+        kind: "invalidHost",
+        message: `Enter the server's address alone, without a path. Enter the server's address, such as https://github.example.com.`,
+      });
+    if (host.status.hosts.some(({ host }) => host === server.hostname))
+      throw new HostRefusal({
+        kind: "invalidHost",
+        message: `${server.hostname} is already in Hosts.`,
+      });
     host.status = {
-      ...host.status,
       revision: host.status.revision + 1,
-      github: {
-        kind: "connected",
-        login: String(request.login),
-        api: "https://api.github.com/",
-        method: "gh",
-        access: host.probe.kind === "ready" ? host.probe.access : "private",
-        connectedAt: 1_700_000_000,
-      },
+      hosts: [
+        ...host.status.hosts,
+        {
+          host: server.hostname,
+          web: `${server.origin}/`,
+          enterprise: true,
+          github: { kind: "notConnected", ended: null },
+          deviceSignIn: request.clientId !== null,
+          deviceCode: null,
+        },
+      ],
+    };
+    return undefined;
+  },
+  removeHost: (request, host) => {
+    host.status = {
+      revision: host.status.revision + 1,
+      hosts: host.status.hosts.filter((each) => each.host !== request.host),
     };
     return undefined;
   },
@@ -542,15 +573,25 @@ const hostHandlers: Record<
       request as unknown as Parameters<typeof checkHandler>[0],
       host,
     ),
-  disconnect: (_, host) => {
-    host.status = {
-      ...host.status,
-      revision: host.status.revision + 1,
-      github: { kind: "notConnected", ended: null },
-    };
+  disconnect: (request, host) => {
+    signs(host, String(request.host), { kind: "notConnected", ended: null });
     return undefined;
   },
 };
+
+/** `name`'s sign-in is now `github`, one revision on. */
+function signs(
+  host: World["host"],
+  name: string,
+  github: GitHubHost["github"],
+) {
+  host.status = {
+    revision: host.status.revision + 1,
+    hosts: host.status.hosts.map((each) =>
+      each.host === name ? { ...each, github } : each,
+    ),
+  };
+}
 
 /** Writes take their pull request and are kept before the bridge holds
  * them, as the host does before the mutation leaves. */

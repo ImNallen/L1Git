@@ -19,6 +19,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { singleCommit } from "../domain/comparison";
+import { loginOn } from "../domain/host";
 import type { OpenPullContext, Opened } from "../domain/host";
 import {
   baseChoices,
@@ -42,7 +43,7 @@ import {
 import type { PushAvailability, PushIntent, PushResult } from "../domain/push";
 import { shortBranch } from "../domain/refs";
 import { counted } from "../domain/pullRequestDetail";
-import { problemFrom } from "../domain/repository";
+import { problemFrom, repositoryTitle } from "../domain/repository";
 import type { RepositoryRoot, RepositorySnapshot } from "../domain/repository";
 import { shortOid } from "../domain/shortOid";
 import type { HostClient } from "../host";
@@ -340,15 +341,14 @@ export function OpenPullPopover({
       return problem(
         `L1 Git couldn't look on GitHub first. ${answer.problem.message}`,
       );
-    const connection = host.read().status?.github;
     const account = signedInProblem(
       login,
-      connection?.kind === "connected" ? connection.login : null,
+      loginOn(host.read().status, github.host),
     );
     if (account !== null) return problem(account);
     if (answer.reply.data.repositoryId !== repositoryId)
       return problem(
-        `${github.owner}/${github.repo} is another repository on GitHub than the one L1 Git read. Open the pull request again.`,
+        `${repositoryTitle(github)} is another repository on GitHub than the one L1 Git read. Open the pull request again.`,
       );
     const open = answer.reply.data.open.find((pull) => pull.base === into);
     return open ? { kind: "alreadyOpen", number: open.number } : null;
@@ -380,7 +380,7 @@ export function OpenPullPopover({
     if (intent.remote !== remote || intent.destination !== destination)
       return `${head.name} would go to ${intent.remote}/${shortBranch(intent.destination)}, not ${remote}/${head.name}, so L1 Git pushed nothing.`;
     if (!intent.tracksEndpoint)
-      return `${remote} pushes to ${intent.endpoint}, not to where it fetches ${github.owner}/${github.repo} from, so GitHub wouldn't have ${head.name} and L1 Git pushed nothing. Push it to ${github.owner}/${github.repo} in Git first.`;
+      return `${remote} pushes to ${intent.endpoint}, not to where it fetches ${repositoryTitle(github)} from, so GitHub wouldn't have ${head.name} and L1 Git pushed nothing. Push it to ${repositoryTitle(github)} in Git first.`;
     const result = await push(root, intent);
     if (result === null)
       return "L1 Git couldn't push now. Try again when the current operation ends.";

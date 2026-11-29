@@ -13,7 +13,7 @@ import { send } from "./transport";
 const HEAD = "a".repeat(40) as Oid;
 const pull = {
   login: "octo",
-  repository: { owner: "octo", repo: "pin" },
+  repository: { host: "github.com", owner: "octo", repo: "pin" },
   number: 7,
 };
 const stored = "octo octo/pin#7";

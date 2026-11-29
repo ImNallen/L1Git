@@ -8,6 +8,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::HostName;
+
 pub use detail::PullRequest;
 pub use list::{PullRequestList, PullRequests};
 
@@ -18,6 +20,23 @@ pub use list::{PullRequestList, PullRequests};
 pub struct Repository {
     owner: Name,
     repo: Name,
+}
+
+/// A repository as the webview names it: on which GitHub, and by what name
+/// there. Each GitHub keeps its own `Repository` without the host.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedRepository {
+    host: HostName,
+    owner: Name,
+    repo: Name,
+}
+
+impl HostedRepository {
+    pub(crate) fn split(self) -> (HostName, Repository) {
+        let HostedRepository { host, owner, repo } = self;
+        (host, Repository { owner, repo })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

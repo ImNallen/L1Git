@@ -8,6 +8,7 @@ import {
 import { beginDraftTask } from "../draftProtection";
 import type { Anchor, DraftKey } from "../domain/drafts";
 import type { PullWrite } from "../domain/pullRequestWrites";
+import { repositoryKey } from "../domain/repository";
 import type { GitHubRepository, Oid } from "../domain/repository";
 import { createDrafts } from "../drafts";
 import type { DraftsOf } from "../drafts";
@@ -89,7 +90,7 @@ export function usePullWriting({
   });
   const openedId =
     opened &&
-    `${opened.login} ${opened.repository.owner}/${opened.repository.repo}#${opened.number}`;
+    `${opened.login} ${repositoryKey(opened.repository)}#${opened.number}`;
   useEffect(() => {
     if (openedId === null) return;
     load();

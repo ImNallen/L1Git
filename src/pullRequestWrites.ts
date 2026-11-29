@@ -1,8 +1,10 @@
 import type { Anchor, SentWrite } from "./domain/drafts";
+import { loginOn } from "./domain/host";
 import type { Carried, Wrote } from "./domain/host";
 import type { PullRequest } from "./domain/pullRequest";
 import { namedIn } from "./domain/pullRequestWrites";
 import type { Echo, PullWrite } from "./domain/pullRequestWrites";
+import { repositoryKey } from "./domain/repository";
 import type { GitHubRepository, Oid } from "./domain/repository";
 import type { createDrafts, DraftsOf } from "./drafts";
 import type { HostClient } from "./host";
@@ -54,7 +56,7 @@ const mayHavePosted =
   "L1 Git sent this to GitHub and got no answer, so it may have posted. L1 Git looks again each time it reads this pull request.";
 
 const keyOf = ({ repository, number }: PullOf) =>
-  `${repository.owner}/${repository.repo}#${number}`.toLowerCase();
+  `${repositoryKey(repository)}#${number}`;
 
 const holds = ({ state }: Attempt) =>
   state.kind === "sending" || (state.kind === "unknown" && state.kept);
@@ -110,10 +112,9 @@ export function createPullRequestWrites(deps: {
     login: viewer,
     ...pull,
   });
-  const viewer = () => {
-    const github = deps.host.read().status?.github;
-    return github?.kind === "connected" ? github.login : null;
-  };
+  /** Who the pull request's GitHub is signed in as. */
+  const viewer = ({ repository }: PullOf) =>
+    loginOn(deps.host.read().status, repository.host);
 
   function put(pull: PullOf, attempts: readonly Attempt[]) {
     const { local, pulls } = current();
@@ -141,7 +142,7 @@ export function createPullRequestWrites(deps: {
     const { shown, pulls } = current();
     const key = keyOf(pull);
     pulls.set(key, pull);
-    const login = viewer();
+    const login = viewer(pull);
     const local = current().local.get(key) ?? none;
     const sent = login ? deps.drafts.read(draftsOf(pull, login)).sent : [];
     const last = shown.get(key);
@@ -227,7 +228,7 @@ export function createPullRequestWrites(deps: {
   function check(pull: PullOf) {
     const { checking, checked, name } = current();
     const key = keyOf(pull);
-    const login = viewer();
+    const login = viewer(pull);
     if (!login || checking.has(key)) return;
     checking.add(key);
     checked.set(key, stamp());
@@ -295,7 +296,7 @@ export function createPullRequestWrites(deps: {
     id: string,
     places: readonly DraftRef[] = [],
   ): "started" | "signedOut" | "restarting" {
-    const login = viewer();
+    const login = viewer(pull);
     if (!login) return "signedOut";
     const finish = deps.task();
     if (!finish) return "restarting";
@@ -337,7 +338,7 @@ export function createPullRequestWrites(deps: {
       | "notInRead"
       | "signedOut"
       | "restarting" {
-      const login = viewer();
+      const login = viewer(pull);
       if (!login) return "signedOut";
       if (attempts(pull).some(holds)) return "busy";
       const read = deps.details.read()(pull).value;
@@ -384,7 +385,7 @@ export function createPullRequestWrites(deps: {
     /** Keep as draft: the words come back to typing, marked as may have
      * posted, and the pull request is free to write again. */
     async keep(pull: PullOf, id: string): Promise<boolean> {
-      const login = viewer();
+      const login = viewer(pull);
       if (!login) return false;
       const kept = await deps.drafts.keep(draftsOf(pull, login), id);
       if (kept) change(pull, id, null);

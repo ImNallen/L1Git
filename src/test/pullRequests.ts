@@ -4,7 +4,7 @@ import { get, mountApp } from "./appHarness";
 import type { Harness } from "./appHarness";
 import { pullKey, pullsKey } from "./fakeBridge";
 import type { World } from "./fakeBridge";
-import { OTHER, PIN } from "./fixtures";
+import { OTHER, PIN, onGitHub, withGitHubCom } from "./fixtures";
 
 export const at = (hour: number) =>
   `2026-11-02T${String(hour).padStart(2, "0")}:00:00Z`;
@@ -91,7 +91,7 @@ function world(world: World) {
   ] as const)
     world.overviews.set(root, {
       ...world.overviews.get(root)!,
-      github: { owner: "octo", repo },
+      remotes: [onGitHub("octo", repo)],
     });
   const { pulls, details } = world.host;
   pulls.set(pullsKey("octo/pin", "open"), page([row(1), row(2), row(5)]));
@@ -100,17 +100,14 @@ function world(world: World) {
   pulls.set(pullsKey("octo/other", "recentlyMerged"), page([]));
   details.set(pullKey("octo/pin", 1), pull(1));
   details.set(pullKey("octo/pin", 2), pull(2, { body: "" }));
-  world.host.status = {
-    ...world.host.status,
-    github: {
-      kind: "connected",
-      login: "octo",
-      api: "https://api.github.com/",
-      method: "gh",
-      access: "private",
-      connectedAt: 1,
-    },
-  };
+  world.host.status = withGitHubCom(world.host.status, {
+    kind: "connected",
+    login: "octo",
+    api: "https://api.github.com/",
+    method: "gh",
+    access: "private",
+    connectedAt: 1,
+  });
 }
 
 export async function visit(more: Parameters<typeof mountApp>[0] = {}) {

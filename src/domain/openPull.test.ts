@@ -6,6 +6,7 @@ import {
   checkoutOf,
   firstStep,
   headOf,
+  pullRepository,
   pushed,
   remoteOf,
   signedInProblem,
@@ -142,11 +143,11 @@ it("takes Git's counts for a branch that tracks the remote's copy, past the load
 });
 
 it("finds the remote that is the repository on GitHub, upstream first", () => {
-  const github = { owner: "Octo", repo: "pin" };
+  const github = { host: "github.com", owner: "Octo", repo: "pin" };
   const on = (name: string, owner: string) => ({
     name,
     url: "",
-    github: { owner, repo: "pin" },
+    github: { host: "github.com", owner, repo: "pin" },
   });
   expect(remoteOf([on("fork", "octo"), on("origin", "octo")], github)).toBe(
     "origin",
@@ -155,6 +156,52 @@ it("finds the remote that is the repository on GitHub, upstream first", () => {
     "upstream",
   );
   expect(remoteOf([on("origin", "hubot")], github)).toBeNull();
+  const elsewhere = {
+    ...on("origin", "octo"),
+    github: { ...github, host: "ghe.example.com" },
+  };
+  expect(
+    remoteOf([elsewhere], github),
+    "the same name on another GitHub",
+  ).toBeNull();
+});
+
+it("opens pull requests in upstream, then origin, then another remote, on a GitHub in Hosts only", () => {
+  const at = (name: string, host: string, owner: string) => ({
+    name,
+    url: `https://${host}/${owner}/app.git`,
+    github: { host, owner, repo: "app" },
+  });
+  const hosts = ["github.com", "ghe.example.com"];
+  const picked = (...remotes: ReturnType<typeof at>[]) =>
+    pullRepository(remotes, hosts);
+  expect(
+    picked(
+      at("origin", "github.com", "maja"),
+      at("upstream", "gitlab.com", "octo"),
+    ),
+    "a GitLab upstream never shadows a github.com origin",
+  ).toEqual({ host: "github.com", owner: "maja", repo: "app" });
+  expect(
+    picked(
+      at("origin", "github.com", "maja"),
+      at("upstream", "ghe.example.com", "octo"),
+    ),
+  ).toEqual({ host: "ghe.example.com", owner: "octo", repo: "app" });
+  expect(
+    picked(
+      at("backup", "github.com", "zeta"),
+      at("work", "github.com", "octo"),
+    ),
+    "the first other remote by Git's order",
+  ).toEqual({ host: "github.com", owner: "zeta", repo: "app" });
+  expect(
+    pullRepository([at("origin", "ghe.example.com", "octo")], ["github.com"]),
+    "a server not in Hosts",
+  ).toBeNull();
+  expect(
+    picked({ name: "origin", url: "/srv/app.git", github: null } as never),
+  ).toBeNull();
 });
 
 it("names a head by its branch on GitHub's remote only", () => {

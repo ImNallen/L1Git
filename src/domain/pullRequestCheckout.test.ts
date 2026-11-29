@@ -21,7 +21,7 @@ const head = (fields: Partial<ReturnType<typeof pull>["head"]>) =>
 
 describe("pullHead", () => {
   it("names the head branch in full and keeps the commit GitHub reported", () => {
-    expect(pullHead(head({}))).toEqual({
+    expect(pullHead(head({}), "github.com")).toEqual({
       reference: "refs/heads/feat/replay-ui",
       oid,
       from: { kind: "same", edits: true },
@@ -33,11 +33,10 @@ describe("pullHead", () => {
       viewerIsAuthor: boolean,
       viewerPermission: PullRequest["viewerPermission"],
     ) => {
-      const { from } = pullHead({
-        ...head({}),
-        viewerIsAuthor,
-        viewerPermission,
-      });
+      const { from } = pullHead(
+        { ...head({}), viewerIsAuthor, viewerPermission },
+        "github.com",
+      );
       return from.kind === "same" && from.edits;
     };
     for (const [viewerIsAuthor, permission, expected] of [
@@ -64,15 +63,18 @@ describe("pullHead", () => {
       viewerIsAuthor: boolean,
       viewerPermission: PullRequest["viewerPermission"],
     ) => {
-      const { from } = pullHead({
-        ...head({
-          crossRepository: true,
-          repository: maja,
-          maintainerCanModify,
-        }),
-        viewerIsAuthor,
-        viewerPermission,
-      });
+      const { from } = pullHead(
+        {
+          ...head({
+            crossRepository: true,
+            repository: maja,
+            maintainerCanModify,
+          }),
+          viewerIsAuthor,
+          viewerPermission,
+        },
+        "github.com",
+      );
       return from.kind === "fork" && from.edits;
     };
     for (const [maintainerCanModify, viewerIsAuthor, permission, expected] of [
@@ -92,6 +94,17 @@ describe("pullHead", () => {
       ).toBe(expected);
   });
 
+  it("names a fork on its base's GitHub", () => {
+    const fork = head({
+      crossRepository: true,
+      repository: { owner: "maja", repo: "pin" },
+    });
+    expect(pullHead(fork, "ghe.example.com").from).toMatchObject({
+      kind: "fork",
+      repository: { host: "ghe.example.com", owner: "maja", repo: "pin" },
+    });
+  });
+
   it("says a fork is gone when GitHub no longer names its repository", () => {
     expect(
       pullHead(
@@ -100,6 +113,7 @@ describe("pullHead", () => {
           repository: null,
           maintainerCanModify: true,
         }),
+        "github.com",
       ).from,
     ).toEqual({ kind: "gone" });
   });
@@ -108,8 +122,10 @@ describe("pullHead", () => {
 describe("pullKeySchema", () => {
   it("takes the pull request numbers the core takes", () => {
     const key = (number: number) =>
-      pullKeySchema.safeParse({ github: { owner: "o", repo: "r" }, number })
-        .success;
+      pullKeySchema.safeParse({
+        github: { host: "github.com", owner: "o", repo: "r" },
+        number,
+      }).success;
     expect([0, 1, 2 ** 32 - 1, 2 ** 32].map(key)).toEqual([
       false,
       true,
@@ -317,11 +333,13 @@ describe("replaceWords", () => {
 
 describe("pushesWords", () => {
   const destination = "refs/heads/feat/replay-ui";
-  const maja = { owner: "maja", repo: "l1git" };
+  const maja = { host: "github.com", owner: "maja", repo: "l1git" };
   const of = (crossRepository: boolean, maintainerCanModify = false) =>
     head({
       crossRepository,
-      repository: crossRepository ? maja : { owner: "octo", repo: "l1git" },
+      repository: crossRepository
+        ? maja
+        : { host: "github.com", owner: "octo", repo: "l1git" },
       maintainerCanModify,
     }).head;
   const stays = "so commits you make there stay local.";

@@ -1,3 +1,6 @@
+import { githubCom, hostOf, loginOn } from "../domain/host";
+import { repositoryTitle } from "../domain/repository";
+import type { GitHubRepository } from "../domain/repository";
 import type { Carried, HostStatus, Wrote } from "../domain/host";
 import { draftKey } from "../domain/drafts";
 import type { Draft, PullDrafts } from "../domain/drafts";
@@ -269,16 +272,19 @@ function echoOf(write: PullWrite): Echo {
 
 type Asked = {
   asLogin: string;
-  repository: { owner: string; repo: string };
+  repository: GitHubRepository;
   number: number;
 };
 
 const bookOf = ({ asLogin, repository, number }: Asked) =>
-  `${asLogin} ${repository.owner}/${repository.repo}#${number}`.toLowerCase();
+  `${asLogin} ${repositoryTitle(repository)}#${number}`.toLowerCase();
 
-function signedIn(host: Host, asLogin: string): string | Written {
-  const { github } = host.status;
-  if (github.kind !== "connected")
+function signedIn(
+  host: Host,
+  { asLogin, repository }: Asked,
+): string | Written {
+  const github = hostOf(host.status, repository.host)?.github;
+  if (github?.kind !== "connected")
     return {
       kind: "notSent",
       message: "L1 Git is not connected to GitHub, so it sent nothing.",
@@ -337,7 +343,7 @@ export function writeArrives(
   request: Asked & { attempt: string; write: PullWrite; drafts: Carried[] },
   host: Host,
 ): () => Wrote {
-  const by = signedIn(host, request.asLogin);
+  const by = signedIn(host, request);
   if (typeof by !== "string") return () => alone(by);
   const book = bookOf(request);
   const view = (): PullDrafts => viewOf(host, book);
@@ -387,7 +393,7 @@ export function sendAgainArrives(
   request: Asked & { attempt: string },
   host: Host,
 ): () => Wrote {
-  const by = signedIn(host, request.asLogin);
+  const by = signedIn(host, request);
   if (typeof by !== "string") return () => alone(by);
   const book = bookOf(request);
   const record = host.sent
@@ -430,8 +436,7 @@ export function checkHandler(request: Asked, host: Host) {
 
 /** GitHub finishes every write it heard and held back. */
 export function applyLater(host: Host) {
-  const { github } = host.status;
-  const by = github.kind === "connected" ? github.login : "octo";
+  const by = loginOn(host.status, githubCom) ?? "octo";
   for (const records of host.sent.values())
     for (const record of records)
       if (record.applied === "later") {

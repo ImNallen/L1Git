@@ -100,8 +100,8 @@ fn a_restart_a_second_process_or_signing_in_again_still_shows_what_may_have_post
     let world = World::connected();
     let (attempt, _) = lost(&world, lgtm(), said(&[]));
 
-    world.send(json!({"op": "disconnect"}));
-    world.send(json!({"op": "connectGh", "login": "octo"}));
+    world.send(json!({"op": "disconnect", "host": "github.com"}));
+    world.send(json!({"op": "connectGh", "host": "github.com", "login": "octo"}));
     let again = world.drafts(json!({"kind": "read"}));
     assert_eq!(again["sent"][0]["attempt"], attempt.as_str());
     assert_eq!(world.write(lgtm())["kind"], "notSent");

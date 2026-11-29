@@ -12,7 +12,8 @@ const repository = {
   key: "octo/app",
   name: "app",
   root,
-  github: { owner: "octo", repo: "app" },
+  github: { host: "github.com", owner: "octo", repo: "app" },
+  web: "https://github.com/octo/app/",
 };
 const base = oid("b");
 const mergeBase = oid("a");

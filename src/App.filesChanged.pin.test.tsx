@@ -15,7 +15,7 @@ import {
 import type { Harness } from "./test/appHarness";
 import { pullKey } from "./test/fakeBridge";
 import type { Bridge, World } from "./test/fakeBridge";
-import { PIN } from "./test/fixtures";
+import { PIN, withGitHubCom } from "./test/fixtures";
 import {
   at,
   open,
@@ -294,7 +294,7 @@ it("fetches missing commits once, and says so while it does", async () => {
   expect(panel().textContent).toContain("Getting the commits from GitHub…");
   expect(app.bridge.log.find(({ op }) => op === "fetchCommits")).toMatchObject({
     path: PIN,
-    github: { owner: "octo", repo: "pin" },
+    github: { host: "github.com", owner: "octo", repo: "pin" },
     oids: [oid("1")],
   });
   await app.click(tab("Commits"));
@@ -719,18 +719,14 @@ it("shows nothing to the next sign-in, and reads nothing for it", async () => {
   const app = await openFiles({
     bridge: (bridge) => held.push(bridge.hold("rangeFiles")),
   });
-  app.bridge.world.host.status = {
-    ...app.bridge.world.host.status,
-    revision: app.bridge.world.host.status.revision + 1,
-    github: {
-      kind: "connected",
-      login: "ada",
-      api: "https://api.github.com/",
-      method: "gh",
-      access: "private",
-      connectedAt: 2,
-    },
-  };
+  app.bridge.world.host.status = withGitHubCom(app.bridge.world.host.status, {
+    kind: "connected",
+    login: "ada",
+    api: "https://api.github.com/",
+    method: "gh",
+    access: "private",
+    connectedAt: 2,
+  });
   await app.click(refresh());
   expect(tab("Conversation").getAttribute("aria-selected")).toBe("true");
   held[0]!.release();

@@ -5,6 +5,7 @@ import type { PullRequest, TimelineEvent } from "./pullRequest";
 import { counted, personName } from "./pullRequestDetail";
 import type { ListedRepository } from "./pullRequestList";
 import type { CommitsFetch, RangeFile } from "./range";
+import { repositoryTitle } from "./repository";
 import type { FilePatch, GitHubRepository, Oid, Problem } from "./repository";
 import { shortOid } from "./shortOid";
 
@@ -66,7 +67,7 @@ export const partialClone =
 
 export function stopText(
   stop: Stop,
-  { owner, repo }: GitHubRepository,
+  github: GitHubRepository,
 ): {
   title: string;
   detail: string | null;
@@ -108,7 +109,7 @@ export function stopText(
     case "noRemote":
       return {
         ...getting,
-        detail: `This clone has no remote for ${owner}/${repo}.`,
+        detail: `This clone has no remote for ${repositoryTitle(github)}.`,
         verbatim: false,
       };
     case "failed":

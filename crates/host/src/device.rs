@@ -28,6 +28,24 @@ impl ClientId {
     pub fn new(id: &str) -> ClientId {
         ClientId(id.to_owned())
     }
+
+    /// One a person typed for a GitHub Enterprise Server's OAuth app.
+    pub(crate) fn parse(raw: &str) -> Result<ClientId, String> {
+        let id = raw.trim();
+        let valid = (1..=100).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        if valid {
+            Ok(ClientId::new(id))
+        } else {
+            Err("An OAuth app's client ID is up to 100 letters, digits, dots, dashes and underscores. Copy it from the app's settings page, or leave it blank.".to_owned())
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Clone)]
@@ -125,10 +143,15 @@ fn refused(http_status: u16, error: String, description: Option<String>) -> Fail
 impl Host {
     fn client_id(&self) -> Result<&ClientId, Failure> {
         self.client_id.as_ref().ok_or_else(|| {
-            Failure::new(
-                ErrorKind::DeviceUnavailable,
-                "This build of L1 Git cannot sign in through a browser. Sign in with the GitHub CLI instead.",
-            )
+            let message = if self.enterprise {
+                format!(
+                    "L1 Git has no OAuth client ID for {}, so it cannot sign in there through a browser. Sign in with the GitHub CLI instead.",
+                    self.name
+                )
+            } else {
+                "This build of L1 Git cannot sign in through a browser. Sign in with the GitHub CLI instead.".to_owned()
+            };
+            Failure::new(ErrorKind::DeviceUnavailable, message)
         })
     }
 
@@ -166,7 +189,7 @@ impl Host {
     fn set_device(&self, _: &WriteLock<'_>, device: Option<Session>) {
         let mut state = self.lock();
         state.device = device;
-        state.revision += 1;
+        self.revision.bump();
     }
 
     pub(crate) fn device_start(&self) -> Result<(), Failure> {
@@ -183,7 +206,7 @@ impl Host {
         let started = Instant::now();
         let code = match self.post::<Code>(
             "login/device/code",
-            &[("client_id", &client_id.0), ("scope", "repo")],
+            &[("client_id", client_id.as_str()), ("scope", "repo")],
         )? {
             (_, Reply::Granted(code)) => code,
             (
@@ -240,19 +263,15 @@ impl Host {
             }
             Step::Finished(token) => {
                 self.set_device(&writer, None);
-                let verified = github::verify(
-                    self.http.client()?,
-                    self.endpoints.api(),
-                    Method::Device,
-                    token,
-                )
-                .map_err(|error| match error {
-                    ApiError::Unauthorized => Failure::new(
-                        ErrorKind::Rejected,
-                        "GitHub did not accept the browser sign-in. Sign in again.",
-                    ),
-                    error => api_failure(error),
-                })?;
+                let verified =
+                    github::verify(self.http.client()?, &self.endpoints, Method::Device, token)
+                        .map_err(|error| match error {
+                            ApiError::Unauthorized => Failure::new(
+                                ErrorKind::Rejected,
+                                "GitHub did not accept the browser sign-in. Sign in again.",
+                            ),
+                            error => api_failure(error),
+                        })?;
                 self.commit(&writer, verified)
             }
         }
@@ -266,7 +285,7 @@ impl Host {
         match self.post::<Granted>(
             "login/oauth/access_token",
             &[
-                ("client_id", &client_id.0),
+                ("client_id", client_id.as_str()),
                 ("device_code", device_code),
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ],
@@ -389,6 +408,28 @@ mod tests {
             step(session(now), PollAnswer::Token(token), expired),
             Step::Finished(token) if token.expose() == "gho_device"
         ));
+    }
+
+    #[test]
+    fn a_typed_client_id_is_trimmed_and_plain() {
+        let parse = |raw: &str| ClientId::parse(raw).map(|id| id.0);
+        assert_eq!(
+            parse("Ov23liFAKEFAKEFAKE00").as_deref(),
+            Ok("Ov23liFAKEFAKEFAKE00")
+        );
+        assert_eq!(parse("  Iv1.fake_id-00\n").as_deref(), Ok("Iv1.fake_id-00"));
+        assert!(parse(&"a".repeat(100)).is_ok());
+        for refused in [
+            "",
+            "   ",
+            "has space",
+            "quote\"",
+            "a/b",
+            "é",
+            &"a".repeat(101),
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

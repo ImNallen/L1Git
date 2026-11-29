@@ -8,7 +8,7 @@ export const tried = (number: number, from = "pin") =>
   `/fixture/.worktrees/${from}-pr-${number}` as RepositoryRoot;
 
 export const sent = (number: number) => ({
-  pull: { github: { owner: "octo", repo: "pin" }, number },
+  pull: { github: { host: "github.com", owner: "octo", repo: "pin" }, number },
   head: {
     reference: `refs/heads/branch-${number}`,
     oid: HEAD,

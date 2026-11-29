@@ -2,6 +2,7 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use url::Url;
 
 use crate::github::{ApiError, GitHub, reset_at, sso_url};
 use crate::state::unix_secs;
@@ -40,12 +41,12 @@ impl GitHub<'_> {
     ) -> Result<Reply<T>, ApiError> {
         let (headers, body) = self.send(
             self.http
-                .post(self.url("graphql")?)
+                .post(self.graphql_url())
                 .header(ACCEPT, "application/json")
                 .header(CONTENT_TYPE, "application/json")
                 .body(json!({"query": query, "variables": variables}).to_string()),
         )?;
-        decode(&headers, &body, unix_secs())
+        decode(&headers, &body, unix_secs(), self.web())
     }
 }
 
@@ -53,6 +54,7 @@ fn decode<T: Default + DeserializeOwned>(
     headers: &HeaderMap,
     body: &[u8],
     now: u64,
+    web: &Url,
 ) -> Result<Reply<T>, ApiError> {
     #[derive(Deserialize)]
     struct Envelope<T> {
@@ -80,7 +82,7 @@ fn decode<T: Default + DeserializeOwned>(
         data,
         withheld: Withheld {
             errors,
-            sso_url: sso_url(headers),
+            sso_url: sso_url(headers, web),
         },
     })
 }

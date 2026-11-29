@@ -35,28 +35,22 @@ pub(crate) fn raw_url(
     ))
 }
 
-/// A fork's pull requests are opened in its `upstream`, and a clone without one
-/// opens them in its `origin`.
-pub(crate) fn github(remotes: Vec<Remote>) -> Option<GitHubRepository> {
-    preferred(remotes, |_| true)?.github
-}
-
-/// The remote that is `github`, by the same preference.
+/// The remote that is `github`: `upstream`, then `origin`, then any other, as
+/// the webview picks the repository a pull request opens in.
 pub(crate) fn of_github(remotes: Vec<Remote>, github: &GitHubRepository) -> Option<String> {
-    Some(preferred(remotes, |remote| remote.is(github))?.name)
-}
-
-fn preferred(remotes: Vec<Remote>, matches: impl Fn(&GitHubRepository) -> bool) -> Option<Remote> {
     remotes
         .into_iter()
-        .filter(|remote| remote.github.as_ref().is_some_and(&matches))
+        .filter(|remote| remote.github.as_ref().is_some_and(|found| found.is(github)))
         .min_by_key(|remote| match remote.name.as_str() {
             "upstream" => 0,
             "origin" => 1,
             _ => 2,
         })
+        .map(|remote| remote.name)
 }
 
+/// `owner/repo` on whatever host the remote names, over https, ssh or scp-like
+/// ssh, on any port.
 pub(crate) fn display_url(raw: &str) -> (String, Option<GitHubRepository>) {
     if !raw.contains("://") {
         if let Some((host, path)) = raw.split_once(':') {
@@ -66,23 +60,20 @@ pub(crate) fn display_url(raw: &str) -> (String, Option<GitHubRepository>) {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
             {
-                let github = if hostname == "github.com" {
-                    github_path(path)
-                } else {
-                    None
-                };
-                return (format!("{hostname}:{path}"), github);
+                return (
+                    format!("{hostname}:{path}"),
+                    github_path(&hostname.to_ascii_lowercase(), path),
+                );
             }
         }
         return ("Local or unrecognized remote".into(), None);
     }
     if let Ok(mut url) = Url::parse(raw) {
-        let recognized = url.scheme() == "https" && url.port().is_none()
-            || url.scheme() == "ssh" && matches!(url.port(), None | Some(22));
-        let github = if recognized && url.host_str() == Some("github.com") {
-            github_path(url.path())
-        } else {
-            None
+        let github = match (url.scheme(), url.host_str()) {
+            ("https" | "ssh", Some(host)) if !host.starts_with('[') => {
+                github_path(&host.to_ascii_lowercase(), url.path())
+            }
+            _ => None,
         };
         let _ = url.set_username("");
         let _ = url.set_password(None);
@@ -115,7 +106,7 @@ pub(crate) fn sibling_url(raw: &str, repository: &GitHubRepository) -> Option<St
     Some(url.to_string())
 }
 
-fn github_path(path: &str) -> Option<GitHubRepository> {
+fn github_path(host: &str, path: &str) -> Option<GitHubRepository> {
     let mut parts = path
         .trim_start_matches('/')
         .trim_end_matches('/')
@@ -135,6 +126,7 @@ fn github_path(path: &str) -> Option<GitHubRepository> {
         return None;
     }
     Some(GitHubRepository {
+        host: host.into(),
         owner: owner.into(),
         repo: repo.into(),
     })
@@ -143,6 +135,12 @@ fn github_path(path: &str) -> Option<GitHubRepository> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn place(raw: &str) -> Option<(String, String, String)> {
+        display_url(raw)
+            .1
+            .map(|found| (found.host, found.owner, found.repo))
+    }
 
     #[test]
     fn recognizes_github_and_redacts_credentials() {
@@ -155,26 +153,87 @@ mod tests {
         ] {
             let (display, github) = display_url(raw);
             let github = github.unwrap();
+            assert_eq!(github.host, "github.com");
             assert_eq!(github.owner, "alice");
             assert_eq!(github.repo, "project");
             assert!(!display.contains("secret"));
             assert!(!display.contains("token"));
             assert!(!display.contains("@"));
         }
-        for raw in [
-            "https://github.com.evil/alice/project",
-            "https://example.com/a/b",
-            "http://github.com/a/b",
-            "git@github.com:a/b/c",
-            "https://github.com/a/b%2fc",
+    }
+
+    #[test]
+    fn names_the_host_of_every_remote() {
+        let at = |host: &str, owner: &str, repo: &str| {
+            Some((host.to_owned(), owner.to_owned(), repo.to_owned()))
+        };
+        for (raw, found) in [
+            (
+                "https://github.com/octo/app",
+                at("github.com", "octo", "app"),
+            ),
+            (
+                "https://github.com/octo/app.git/",
+                at("github.com", "octo", "app"),
+            ),
+            (
+                "https://GitHub.com/Octo/App.git",
+                at("github.com", "Octo", "App"),
+            ),
+            (
+                "https://ghe.example.com/octo/app.git",
+                at("ghe.example.com", "octo", "app"),
+            ),
+            (
+                "https://ghe.example.com:8443/octo/app",
+                at("ghe.example.com", "octo", "app"),
+            ),
+            ("https://10.0.0.5/octo/app", at("10.0.0.5", "octo", "app")),
+            (
+                "ssh://git@GHE.example.com/octo/app.git",
+                at("ghe.example.com", "octo", "app"),
+            ),
+            (
+                "ssh://git@ghe.example.com:2222/octo/app.git",
+                at("ghe.example.com", "octo", "app"),
+            ),
+            (
+                "git@ghe.example.com:octo/app.git",
+                at("ghe.example.com", "octo", "app"),
+            ),
+            (
+                "git@GHE.Example.com:octo/app",
+                at("ghe.example.com", "octo", "app"),
+            ),
+            (
+                "git@gitlab.com:octo/app.git",
+                at("gitlab.com", "octo", "app"),
+            ),
+            (
+                "https://github.com.evil/alice/project",
+                at("github.com.evil", "alice", "project"),
+            ),
         ] {
-            assert!(display_url(raw).1.is_none(), "{raw}");
+            assert_eq!(place(raw), found, "{raw}");
+        }
+        for raw in [
+            "http://github.com/a/b",
+            "git://github.com/a/b",
+            "https://[::1]/a/b",
+            "git@github.com:a/b/c",
+            "https://gitlab.com/group/sub/repo",
+            "https://github.com/a/b%2fc",
+            "https://github.com/a",
+            "/srv/octo/app.git",
+        ] {
+            assert_eq!(place(raw), None, "{raw}");
         }
     }
 
     #[test]
     fn a_sibling_url_keeps_the_transport_and_drops_credentials() {
         let fork = GitHubRepository {
+            host: "github.com".into(),
             owner: "maja".into(),
             repo: "app".into(),
         };
@@ -199,7 +258,12 @@ mod tests {
         ] {
             assert_eq!(sibling_url(raw, &fork).as_deref(), Some(sibling), "{raw}");
         }
+        assert_eq!(
+            sibling_url("git@ghe.example.com:octo/l1git.git", &fork).as_deref(),
+            Some("git@ghe.example.com:maja/app.git"),
+            "a fork lives on its base's server"
+        );
         assert_eq!(sibling_url("/srv/octo/l1git.git", &fork), None);
-        assert_eq!(sibling_url("https://example.com/octo/l1git", &fork), None);
+        assert_eq!(sibling_url("https://example.com/octo", &fork), None);
     }
 }

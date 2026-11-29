@@ -65,6 +65,7 @@ fn branch(name: &str) -> BranchRef {
 
 fn github(owner: &str) -> GitHubRepository {
     GitHubRepository {
+        host: "github.com".into(),
         owner: owner.into(),
         repo: "app".into(),
     }

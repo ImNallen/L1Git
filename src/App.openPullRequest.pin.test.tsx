@@ -12,7 +12,7 @@ import {
 import type { Harness } from "./test/appHarness";
 import { pullKey, pullsKey } from "./test/fakeBridge";
 import type { World } from "./test/fakeBridge";
-import { C3, C4, C5, C6, PIN } from "./test/fixtures";
+import { C3, C4, C5, C6, PIN, withGitHubCom } from "./test/fixtures";
 import { page, pull } from "./test/pullRequests";
 import { branchRefSchema } from "./domain/overview";
 import { pushIntentSchema, pushReportSchema } from "./domain/push";
@@ -22,7 +22,7 @@ import type { Branch, Oid } from "./domain/repository";
 
 installHarness();
 
-const github = { owner: "octo", repo: "pin" };
+const github = { host: "github.com", owner: "octo", repo: "pin" };
 
 const remote = (name: string, oid: Oid): Branch => ({
   kind: "remote",
@@ -49,7 +49,12 @@ function onGitHub(base: Oid = C3) {
         remote("feature", C5),
       ],
     });
-    world.overviews.set(PIN, { ...world.overviews.get(PIN)!, github });
+    world.overviews.set(PIN, {
+      ...world.overviews.get(PIN)!,
+      remotes: [
+        { name: "origin", url: "https://github.com/octo/pin.git", github },
+      ],
+    });
     world.host.pulls.set(pullsKey("octo/pin", "open"), page([]));
     world.host.pulls.set(pullsKey("octo/pin", "recentlyMerged"), page([]));
     world.host.details.set(pullKey("octo/pin", 41), pull(41));
@@ -59,17 +64,14 @@ function onGitHub(base: Oid = C3) {
 }
 
 function signedIn(world: World) {
-  world.host.status = {
-    ...world.host.status,
-    github: {
-      kind: "connected",
-      login: "octo",
-      api: "https://api.github.com/",
-      method: "gh",
-      access: "private",
-      connectedAt: 1,
-    },
-  };
+  world.host.status = withGitHubCom(world.host.status, {
+    kind: "connected",
+    login: "octo",
+    api: "https://api.github.com/",
+    method: "gh",
+    access: "private",
+    connectedAt: 1,
+  });
 }
 
 const popover = () => get("dialog", "Open a pull request");
@@ -404,10 +406,10 @@ it("is unavailable without a GitHub sign-in or a repository on GitHub", async ()
   const app = await mountApp({
     world: (world) => {
       onGitHub()(world);
-      world.host.status = {
-        ...world.host.status,
-        github: { kind: "notConnected", ended: null },
-      };
+      world.host.status = withGitHubCom(world.host.status, {
+        kind: "notConnected",
+        ended: null,
+      });
     },
   });
   const [first] = await branchMenu(app, "feature");
@@ -670,20 +672,18 @@ it("pushes nothing for an opening the host would refuse anyway", async () => {
   await app.type(field("Description"), "");
 
   const status = app.bridge.world.host.status;
-  app.bridge.world.host.status = {
-    ...status,
-    github:
-      status.github.kind === "connected"
-        ? { ...status.github, login: "hubot" }
-        : status.github,
-  };
+  const octo = status.hosts[0]!.github;
+  app.bridge.world.host.status = withGitHubCom(
+    status,
+    octo.kind === "connected" ? { ...octo, login: "hubot" } : octo,
+  );
   await app.click(button("Push and open"));
   await vi.waitFor(() =>
     expect(get("alert", undefined, popover()).textContent).toBe(
       "L1 Git is signed in to GitHub as hubot, not octo. L1 Git pushed nothing and opened no pull request.",
     ),
   );
-  app.bridge.world.host.status = status;
+  app.bridge.world.host.status = { ...status, revision: status.revision + 2 };
 
   app.bridge.world.host.ids.set("octo/pin", "R_other");
   await app.click(button("Push and open"));

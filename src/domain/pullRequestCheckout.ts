@@ -112,7 +112,8 @@ const writers = new Set<PullRequest["viewerPermission"]>([
   "write",
 ]);
 
-export function pullHead(pull: PullRequest): PullHead {
+/** `host` is the base repository's, where a fork of it lives too. */
+export function pullHead(pull: PullRequest, host: string): PullHead {
   const { branch, oid, repository, crossRepository, maintainerCanModify } =
     pull.head;
   const { viewerIsAuthor, viewerPermission } = pull;
@@ -130,7 +131,7 @@ export function pullHead(pull: PullRequest): PullHead {
         ? { kind: "gone" }
         : {
             kind: "fork",
-            repository,
+            repository: { host, ...repository },
             edits,
           },
   });

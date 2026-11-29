@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Login;
 use crate::drafts::{AttemptId, Carried, Change, PullDrafts};
-use crate::pulls::{PullRequest, PullRequestList, PullRequests, Repository};
+use crate::pulls::{HostedRepository, PullRequest, PullRequestList, PullRequests};
 use crate::writes::{Checked, OpenContext, Opened, Opening, Write, Wrote};
+use crate::{HostName, Login};
 
 /// Variants without fields are empty structs, because serde ignores unknown
 /// fields on an internally tagged unit variant.
@@ -12,33 +12,56 @@ use crate::writes::{Checked, OpenContext, Opened, Opening, Write, Wrote};
 pub enum Request {
     /// Reads memory only, so it is safe on every app mount.
     Status {},
+    /// Adds a GitHub Enterprise Server at `url`. `clientId` is its OAuth
+    /// app's, for browser sign-in, and public by OAuth's design.
+    #[serde(rename_all = "camelCase")]
+    AddHost {
+        url: String,
+        client_id: Option<String>,
+    },
+    /// Disconnects a GitHub Enterprise Server and forgets it, its drafts
+    /// included. Removing one that is gone is done.
+    RemoveHost {
+        host: HostName,
+    },
     /// Runs `gh auth status`. Reads no token.
-    ProbeGh {},
+    ProbeGh {
+        host: HostName,
+    },
     /// Copies gh's token for the account the consent dialog named.
     ConnectGh {
+        host: HostName,
         login: Login,
     },
-    Disconnect {},
+    Disconnect {
+        host: HostName,
+    },
     /// Reads the token and asks GitHub who it belongs to.
-    Verify {},
+    Verify {
+        host: HostName,
+    },
     /// Asks GitHub for a code to enter in the browser, replacing any running
     /// browser sign-in.
-    DeviceStart {},
+    DeviceStart {
+        host: HostName,
+    },
     /// Asks GitHub at most once whether the code was entered, and not before
     /// `pollAfterMs`.
     DevicePoll {
+        host: HostName,
         session: String,
     },
     DeviceCancel {
+        host: HostName,
         session: String,
     },
     /// Asks GitHub for one repository's pull requests.
     PullRequests {
-        repository: Repository,
+        repository: HostedRepository,
         list: PullRequestList,
     },
     PullRequest {
-        repository: Repository,
+        repository: HostedRepository,
         number: u32,
     },
     /// Reads or changes the drafts on this computer for one pull request of
@@ -46,7 +69,7 @@ pub enum Request {
     /// Every change replaces a whole draft, so sending one twice is safe.
     Drafts {
         login: Login,
-        repository: Repository,
+        repository: HostedRepository,
         number: u32,
         change: Change,
     },
@@ -55,7 +78,7 @@ pub enum Request {
     #[serde(rename_all = "camelCase")]
     Write {
         as_login: Login,
-        repository: Repository,
+        repository: HostedRepository,
         number: u32,
         attempt: AttemptId,
         write: Write,
@@ -65,7 +88,7 @@ pub enum Request {
     #[serde(rename_all = "camelCase")]
     SendAgain {
         as_login: Login,
-        repository: Repository,
+        repository: HostedRepository,
         number: u32,
         attempt: AttemptId,
     },
@@ -73,14 +96,14 @@ pub enum Request {
     #[serde(rename_all = "camelCase")]
     Check {
         as_login: Login,
-        repository: Repository,
+        repository: HostedRepository,
         number: u32,
     },
     /// What opening a pull request from `head` needs: the repository's id,
     /// its default branch, and the pull requests already open from `head`.
     /// Read again after an unknown opening, it tells whether it landed.
     OpenPullContext {
-        repository: Repository,
+        repository: HostedRepository,
         head: String,
     },
     /// Opens a pull request as `asLogin` only, at most once. It keeps no
@@ -89,7 +112,7 @@ pub enum Request {
     #[serde(rename_all = "camelCase")]
     OpenPull {
         as_login: Login,
-        repository: Repository,
+        repository: HostedRepository,
         open: Opening,
     },
 }
@@ -106,6 +129,8 @@ pub struct Response {
 #[serde(tag = "op", content = "data", rename_all = "camelCase")]
 pub enum Answer {
     Status,
+    AddHost,
+    RemoveHost,
     ProbeGh(GhProbe),
     ConnectGh,
     Disconnect,
@@ -131,8 +156,23 @@ pub struct Status {
     /// Grows with every change. A client keeps the status with the highest
     /// revision it has seen.
     pub revision: u64,
+    /// github.com first, then each GitHub Enterprise Server in the order it
+    /// was added.
+    pub hosts: Vec<HostStatus>,
+}
+
+/// One GitHub and L1 Git's sign-in to it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStatus {
+    /// The name remotes and requests use for it.
+    pub host: String,
+    /// Where its pages are, with a trailing slash.
+    pub web: String,
+    /// A GitHub Enterprise Server, which the user added and can remove.
+    pub enterprise: bool,
     pub github: GitHubStatus,
-    /// Whether this build can sign in through a browser.
+    /// Whether L1 Git can sign in to it through a browser.
     pub device_sign_in: bool,
     /// Present while a browser sign-in waits for the user.
     pub device_code: Option<DevicePrompt>,
@@ -228,8 +268,8 @@ pub enum GhProbe {
     Missing,
     /// gh predates `auth status --json`.
     Outdated,
-    /// gh has no stored github.com account. An account that gh reads from an
-    /// environment variable does not count.
+    /// gh has no stored account for this host. An account that gh reads from
+    /// an environment variable does not count.
     SignedOut,
     /// gh's active account has a token GitHub refuses.
     Broken {
@@ -306,12 +346,17 @@ pub enum ErrorKind {
     /// The task running the request died, or its sign-in ended, before GitHub
     /// answered.
     Interrupted,
-    /// This build has no OAuth client ID, so it cannot sign in through a
+    /// No OAuth client ID for this host, so it cannot sign in through a
     /// browser.
     DeviceUnavailable,
     DeviceExpired,
     /// The user declined the sign-in on GitHub.
     DeviceDenied,
+    /// The address or client ID given to add a host can't be used, or the
+    /// host is already in Hosts.
+    InvalidHost,
+    /// No GitHub by that name is in Hosts, so nothing was sent.
+    UnknownHost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -360,31 +405,51 @@ mod tests {
         serde_json::to_value(value).unwrap()
     }
 
+    fn github_com(github: GitHubStatus, device_code: Option<DevicePrompt>) -> HostStatus {
+        HostStatus {
+            host: "github.com".to_owned(),
+            web: "https://github.com/".to_owned(),
+            enterprise: false,
+            github,
+            device_sign_in: device_code.is_some(),
+            device_code,
+        }
+    }
+
     #[test]
     fn response_shapes() {
         let signed_out = Status {
             revision: 7,
-            github: GitHubStatus::NotConnected { ended: None },
-            device_sign_in: true,
-            device_code: Some(DevicePrompt {
-                session: "1".to_owned(),
-                user_code: "WDJB-MJHT".to_owned(),
-                verification_uri: "https://github.com/login/device".to_owned(),
-                expires_in_ms: 899_000,
-                poll_after_ms: 5_000,
-            }),
+            hosts: vec![github_com(
+                GitHubStatus::NotConnected { ended: None },
+                Some(DevicePrompt {
+                    session: "1".to_owned(),
+                    user_code: "WDJB-MJHT".to_owned(),
+                    verification_uri: "https://github.com/login/device".to_owned(),
+                    expires_in_ms: 899_000,
+                    poll_after_ms: 5_000,
+                }),
+            )],
         };
         let connected = Status {
             revision: 8,
-            github: GitHubStatus::Connected(ConnectionView {
-                login: "octo".to_owned(),
-                api: "https://api.github.com/".to_owned(),
-                method: Method::Device,
-                access: Access::PublicOnly,
-                connected_at: 1,
-            }),
-            device_sign_in: false,
-            device_code: None,
+            hosts: vec![
+                github_com(GitHubStatus::NotConnected { ended: None }, None),
+                HostStatus {
+                    host: "ghe.example.com".to_owned(),
+                    web: "https://ghe.example.com/".to_owned(),
+                    enterprise: true,
+                    github: GitHubStatus::Connected(ConnectionView {
+                        login: "octo".to_owned(),
+                        api: "https://ghe.example.com/api/v3/".to_owned(),
+                        method: Method::Device,
+                        access: Access::PublicOnly,
+                        connected_at: 1,
+                    }),
+                    device_sign_in: false,
+                    device_code: None,
+                },
+            ],
         };
         assert_eq!(
             json(Response {
@@ -398,10 +463,13 @@ mod tests {
             json!({
                 "op": "probeGh",
                 "data": {"kind": "ready", "login": "octo", "access": "private", "path": "/opt/homebrew/bin/gh"},
-                "status": {"revision": 7, "github": {"kind": "notConnected", "ended": null}, "deviceSignIn": true, "deviceCode": {
-                    "session": "1", "userCode": "WDJB-MJHT", "verificationUri": "https://github.com/login/device",
-                    "expiresInMs": 899_000, "pollAfterMs": 5_000,
-                }},
+                "status": {"revision": 7, "hosts": [{
+                    "host": "github.com", "web": "https://github.com/", "enterprise": false,
+                    "github": {"kind": "notConnected", "ended": null}, "deviceSignIn": true, "deviceCode": {
+                        "session": "1", "userCode": "WDJB-MJHT", "verificationUri": "https://github.com/login/device",
+                        "expiresInMs": 899_000, "pollAfterMs": 5_000,
+                    },
+                }]},
             })
         );
         assert_eq!(
@@ -411,10 +479,14 @@ mod tests {
             }),
             json!({
                 "op": "disconnect",
-                "status": {"revision": 8, "github": {
-                    "kind": "connected", "login": "octo", "api": "https://api.github.com/",
-                    "method": "device", "access": "publicOnly", "connectedAt": 1,
-                }, "deviceSignIn": false, "deviceCode": null},
+                "status": {"revision": 8, "hosts": [
+                    {"host": "github.com", "web": "https://github.com/", "enterprise": false,
+                     "github": {"kind": "notConnected", "ended": null}, "deviceSignIn": false, "deviceCode": null},
+                    {"host": "ghe.example.com", "web": "https://ghe.example.com/", "enterprise": true, "github": {
+                        "kind": "connected", "login": "octo", "api": "https://ghe.example.com/api/v3/",
+                        "method": "device", "access": "publicOnly", "connectedAt": 1,
+                    }, "deviceSignIn": false, "deviceCode": null},
+                ]},
             })
         );
         let error = |kind: ErrorKind| {
@@ -423,18 +495,23 @@ mod tests {
                 message: "Sentence.".to_owned(),
                 status: Status {
                     revision: 9,
-                    github: GitHubStatus::NotConnected {
-                        ended: Some(Ended {
-                            login: Some("octo".to_owned()),
-                            reason: EndReason::TokenMissing,
-                        }),
-                    },
-                    device_sign_in: false,
-                    device_code: None,
+                    hosts: vec![github_com(
+                        GitHubStatus::NotConnected {
+                            ended: Some(Ended {
+                                login: Some("octo".to_owned()),
+                                reason: EndReason::TokenMissing,
+                            }),
+                        },
+                        None,
+                    )],
                 },
             })
         };
-        let status = json!({"revision": 9, "github": {"kind": "notConnected", "ended": {"login": "octo", "reason": "tokenMissing"}}, "deviceSignIn": false, "deviceCode": null});
+        let status = json!({"revision": 9, "hosts": [{
+            "host": "github.com", "web": "https://github.com/", "enterprise": false,
+            "github": {"kind": "notConnected", "ended": {"login": "octo", "reason": "tokenMissing"}},
+            "deviceSignIn": false, "deviceCode": null,
+        }]});
         assert_eq!(
             error(ErrorKind::GhAccountChanged {
                 expected: "octo".to_owned(),
@@ -464,67 +541,96 @@ mod tests {
             error(ErrorKind::DeviceExpired),
             json!({"kind": "deviceExpired", "message": "Sentence.", "status": status})
         );
+        assert_eq!(
+            error(ErrorKind::UnknownHost),
+            json!({"kind": "unknownHost", "message": "Sentence.", "status": status})
+        );
     }
 
     #[test]
     fn requests_reject_unknown_ops_and_fields() {
         let parse = |value: Value| serde_json::from_value::<Request>(value);
-        let pulls = |owner: &str, repo: &str, list: &str| json!({"op": "pullRequests", "repository": {"owner": owner, "repo": repo}, "list": list});
+        let repository =
+            |owner: &str, repo: &str| json!({"host": "github.com", "owner": owner, "repo": repo});
+        let app = repository("octo", "app");
+        let pulls = |owner: &str, repo: &str, list: &str| json!({"op": "pullRequests", "repository": repository(owner, repo), "list": list});
         assert!(matches!(
             parse(json!({"op": "status"})),
             Ok(Request::Status {})
         ));
         assert!(matches!(
-            parse(json!({"op": "connectGh", "login": "octo"})),
-            Ok(Request::ConnectGh { login }) if login.as_str() == "octo"
+            parse(json!({"op": "connectGh", "host": "github.com", "login": "octo"})),
+            Ok(Request::ConnectGh { host, login }) if login.as_str() == "octo" && host.as_str() == "github.com"
         ));
         assert!(matches!(
-            parse(json!({"op": "devicePoll", "session": "1"})),
-            Ok(Request::DevicePoll { session }) if session == "1"
+            parse(json!({"op": "devicePoll", "host": "GHE.Example.com", "session": "1"})),
+            Ok(Request::DevicePoll { host, session }) if session == "1" && host.as_str() == "ghe.example.com"
+        ));
+        assert!(matches!(
+            parse(json!({"op": "addHost", "url": "https://ghe.example.com"})),
+            Ok(Request::AddHost { url, client_id: None }) if url == "https://ghe.example.com"
+        ));
+        assert!(matches!(
+            parse(json!({"op": "addHost", "url": "https://ghe.example.com", "clientId": "Ov23liFAKEFAKEFAKE00"})),
+            Ok(Request::AddHost { client_id: Some(id), .. }) if id == "Ov23liFAKEFAKEFAKE00"
+        ));
+        assert!(matches!(
+            parse(json!({"op": "removeHost", "host": "ghe.example.com"})),
+            Ok(Request::RemoveHost { host }) if host.as_str() == "ghe.example.com"
         ));
         assert!(parse(pulls("octo", "app-2.x_y", "recentlyMerged")).is_ok());
         assert!(matches!(
-            parse(json!({"op": "write", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "number": 1, "attempt": "a-1", "write": {"kind": "unresolve", "thread": "T_1"}, "drafts": []})),
+            parse(json!({"op": "write", "asLogin": "octo", "repository": app, "number": 1, "attempt": "a-1", "write": {"kind": "unresolve", "thread": "T_1"}, "drafts": []})),
             Ok(Request::Write { as_login, .. }) if as_login.as_str() == "octo"
         ));
         assert!(matches!(
-            parse(json!({"op": "openPullContext", "repository": {"owner": "octo", "repo": "app"}, "head": "fix"})),
+            parse(json!({"op": "openPullContext", "repository": app, "head": "fix"})),
             Ok(Request::OpenPullContext { head, .. }) if head == "fix"
         ));
         assert!(matches!(
-            parse(json!({"op": "openPull", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "open": {
+            parse(json!({"op": "openPull", "asLogin": "octo", "repository": app, "open": {
                 "repositoryId": "R_1", "base": "main", "head": "fix", "title": "Fix", "body": "", "draft": true,
             }})),
             Ok(Request::OpenPull { as_login, .. }) if as_login.as_str() == "octo"
         ));
         for refused in [
             json!({"op": "status", "extra": 1}),
-            json!({"op": "connectGh", "login": "-x"}),
-            json!({"op": "connectGh"}),
-            json!({"op": "connectGh", "login": "octo", "token": "gho_x"}),
-            json!({"op": "verify", "extra": 1}),
-            json!({"op": "deviceStart", "clientId": "x"}),
-            json!({"op": "devicePoll"}),
-            json!({"op": "deviceCancel", "session": 1}),
+            json!({"op": "connectGh", "host": "github.com", "login": "-x"}),
+            json!({"op": "connectGh", "host": "github.com"}),
+            json!({"op": "connectGh", "login": "octo"}),
+            json!({"op": "connectGh", "host": "github.com", "login": "octo", "token": "gho_x"}),
+            json!({"op": "probeGh"}),
+            json!({"op": "probeGh", "host": "github.com:443"}),
+            json!({"op": "probeGh", "host": "https://github.com"}),
+            json!({"op": "probeGh", "host": ""}),
+            json!({"op": "verify", "host": "github.com", "extra": 1}),
+            json!({"op": "deviceStart", "host": "github.com", "clientId": "x"}),
+            json!({"op": "devicePoll", "host": "github.com"}),
+            json!({"op": "deviceCancel", "host": "github.com", "session": 1}),
+            json!({"op": "addHost"}),
+            json!({"op": "addHost", "url": "https://ghe.example.com", "client_id": "x"}),
+            json!({"op": "removeHost"}),
             pulls("octo", "app", "closed"),
             pulls("octo", "app extra", "open"),
             pulls("octo\"", "app", "open"),
             pulls("octo", "..", "open"),
             pulls("", "app", "open"),
-            json!({"op": "pullRequest", "repository": {"owner": "octo", "repo": "app"}, "number": -1}),
-            json!({"op": "pullRequest", "repository": {"owner": "octo", "repo": "app"}, "number": "1"}),
-            json!({"op": "pullRequests", "repository": {"owner": "octo", "repo": "app", "extra": 1}, "list": "open"}),
-            json!({"op": "write", "as_login": "octo", "repository": {"owner": "octo", "repo": "app"}, "number": 1, "attempt": "a-1", "write": {"kind": "resolve", "thread": "T_1"}, "drafts": []}),
-            json!({"op": "write", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "number": 1, "attempt": "a-1", "write": {"kind": "resolve", "thread": "T_1", "extra": 1}, "drafts": []}),
-            json!({"op": "write", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "number": 1, "attempt": "a-1", "write": {"kind": "mutation", "query": "mutation { x }"}, "drafts": []}),
-            json!({"op": "write", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "number": 1, "attempt": "a-1", "write": {"kind": "merge", "pull": "PR_1", "expectedHead": "main", "method": "squash", "headline": null, "body": null}, "drafts": []}),
-            json!({"op": "write", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "number": 1, "attempt": "a 1", "write": {"kind": "resolve", "thread": "T_1"}, "drafts": []}),
-            json!({"op": "check", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "number": 1, "attempt": "a-1"}),
-            json!({"op": "openPullContext", "repository": {"owner": "octo", "repo": "app"}}),
-            json!({"op": "openPull", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "open": {
+            json!({"op": "pullRequests", "repository": {"owner": "octo", "repo": "app"}, "list": "open"}),
+            json!({"op": "pullRequests", "repository": {"host": "a b", "owner": "octo", "repo": "app"}, "list": "open"}),
+            json!({"op": "pullRequest", "repository": app, "number": -1}),
+            json!({"op": "pullRequest", "repository": app, "number": "1"}),
+            json!({"op": "pullRequests", "repository": {"host": "github.com", "owner": "octo", "repo": "app", "extra": 1}, "list": "open"}),
+            json!({"op": "write", "as_login": "octo", "repository": app, "number": 1, "attempt": "a-1", "write": {"kind": "resolve", "thread": "T_1"}, "drafts": []}),
+            json!({"op": "write", "asLogin": "octo", "repository": app, "number": 1, "attempt": "a-1", "write": {"kind": "resolve", "thread": "T_1", "extra": 1}, "drafts": []}),
+            json!({"op": "write", "asLogin": "octo", "repository": app, "number": 1, "attempt": "a-1", "write": {"kind": "mutation", "query": "mutation { x }"}, "drafts": []}),
+            json!({"op": "write", "asLogin": "octo", "repository": app, "number": 1, "attempt": "a-1", "write": {"kind": "merge", "pull": "PR_1", "expectedHead": "main", "method": "squash", "headline": null, "body": null}, "drafts": []}),
+            json!({"op": "write", "asLogin": "octo", "repository": app, "number": 1, "attempt": "a 1", "write": {"kind": "resolve", "thread": "T_1"}, "drafts": []}),
+            json!({"op": "check", "asLogin": "octo", "repository": app, "number": 1, "attempt": "a-1"}),
+            json!({"op": "openPullContext", "repository": app}),
+            json!({"op": "openPull", "asLogin": "octo", "repository": app, "open": {
                 "repositoryId": "R 1", "base": "main", "head": "fix", "title": "Fix", "body": "", "draft": false,
             }}),
-            json!({"op": "openPull", "asLogin": "octo", "repository": {"owner": "octo", "repo": "app"}, "open": {
+            json!({"op": "openPull", "asLogin": "octo", "repository": app, "open": {
                 "repositoryId": "R_1", "base": "main", "head": "fix", "title": "Fix", "body": "", "draft": false, "maintainerCanModify": true,
             }}),
         ] {

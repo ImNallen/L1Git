@@ -5,7 +5,10 @@ import { PIN, staged } from "./fixtures";
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 const C = "c".repeat(40);
-const pull = { github: { owner: "octo", repo: "pin" }, number: 7 };
+const pull = {
+  github: { host: "github.com", owner: "octo", repo: "pin" },
+  number: 7,
+};
 const head = (oid: string) => ({
   reference: "refs/heads/feat",
   oid,

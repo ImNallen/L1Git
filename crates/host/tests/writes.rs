@@ -292,7 +292,7 @@ fn a_disconnect_while_the_branch_is_checked_deletes_nothing() {
         while world.github.questions().is_empty() {
             thread::yield_now();
         }
-        world.send(json!({"op": "disconnect"}));
+        world.send(json!({"op": "disconnect", "host": "github.com"}));
         checked.wait();
         writing.join().unwrap()
     });
@@ -321,7 +321,7 @@ fn a_write_for_another_account_sends_nothing() {
 #[test]
 fn a_write_without_a_connection_sends_nothing() {
     let world = World::connected();
-    world.send(json!({"op": "disconnect"}));
+    world.send(json!({"op": "disconnect", "host": "github.com"}));
     assert_eq!(world.write(comment())["kind"], "notSent");
     assert!(world.github.questions().is_empty());
 }
@@ -395,7 +395,7 @@ fn a_token_github_refuses_is_refused_and_signs_out() {
     world.github.graphql([said(&[]), Reply::bad_credentials()]);
     assert_eq!(world.write(comment())["kind"], "refused");
     assert_eq!(
-        world.send(json!({"op": "status"}))["status"]["github"],
+        world.send(json!({"op": "status"}))["status"]["hosts"][0]["github"],
         json!({"kind": "notConnected", "ended": {"login": "octo", "reason": "revoked"}})
     );
     assert_eq!(world.mutations().len(), 1);

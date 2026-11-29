@@ -16,7 +16,12 @@ import {
 import type { Harness } from "./test/appHarness";
 import { pullsKey } from "./test/fakeBridge";
 import type { Bridge, World } from "./test/fakeBridge";
-import { OTHER, PIN } from "./test/fixtures";
+import {
+  OTHER,
+  PIN,
+  onGitHub as onGitHubAt,
+  withGitHubCom,
+} from "./test/fixtures";
 import type { RepositoryRoot } from "./domain/repository";
 
 installHarness();
@@ -50,7 +55,10 @@ function pull(
 
 function onGitHub(world: World, root: RepositoryRoot, repo: string) {
   const overview = world.overviews.get(root)!;
-  world.overviews.set(root, { ...overview, github: { owner: "octo", repo } });
+  world.overviews.set(root, {
+    ...overview,
+    remotes: [onGitHubAt("octo", repo)],
+  });
 }
 
 const list = (...items: PullRequestSummary[]) => ({
@@ -85,17 +93,14 @@ function world(world: World) {
     ),
   );
   pulls.set(pullsKey("octo/other", "recentlyMerged"), list());
-  world.host.status = {
-    ...world.host.status,
-    github: {
-      kind: "connected",
-      login: "octo",
-      api: "https://api.github.com/",
-      method: "gh",
-      access: "private",
-      connectedAt: 1,
-    },
-  };
+  world.host.status = withGitHubCom(world.host.status, {
+    kind: "connected",
+    login: "octo",
+    api: "https://api.github.com/",
+    method: "gh",
+    access: "private",
+    connectedAt: 1,
+  });
 }
 
 const mount = (
@@ -306,13 +311,10 @@ it("steps through the rows with the arrows, J and K, from one Tab stop", async (
 it("offers the sign-in while no host is connected, and reads once it is", async () => {
   const app = await mount({
     world: (world) => {
-      world.host.status = {
-        ...world.host.status,
-        github: {
-          kind: "notConnected",
-          ended: { login: "octo", reason: "revoked" },
-        },
-      };
+      world.host.status = withGitHubCom(world.host.status, {
+        kind: "notConnected",
+        ended: { login: "octo", reason: "revoked" },
+      });
     },
   });
   await visit(app);
@@ -596,8 +598,10 @@ it("narrows by repository, label, review and author, and clears it all", async (
 it("says what it leaves out", async () => {
   const app = await mount({
     world: (world) => {
-      const { github: _, ...overview } = world.overviews.get(OTHER)!;
-      world.overviews.set(OTHER, { ...overview, github: null });
+      world.overviews.set(OTHER, {
+        ...world.overviews.get(OTHER)!,
+        remotes: [],
+      });
       world.host.pulls.set(pullsKey("octo/pin", "open"), {
         items: [pull(1, "Review a replay")],
         total: 133,
@@ -633,7 +637,7 @@ it("says when nothing is open, and when no saved repository is on GitHub", async
       for (const root of [PIN, OTHER])
         world.overviews.set(root, {
           ...world.overviews.get(root)!,
-          github: null,
+          remotes: [],
         });
     },
   });

@@ -35,8 +35,8 @@ it("signs in to GitHub from Settings › Hosts and disconnects again", async () 
   );
   expect(app.bridge.hostLog).toEqual([
     { op: "status" },
-    { op: "probeGh" },
-    { op: "connectGh", login: "octo" },
+    { op: "probeGh", host: "github.com" },
+    { op: "connectGh", host: "github.com", login: "octo" },
   ]);
 
   await app.click(get("button", "Check connection"));
@@ -47,8 +47,8 @@ it("signs in to GitHub from Settings › Hosts and disconnects again", async () 
   );
   expect(github()).toContain("Connect a host to see pull requests");
   expect(app.bridge.hostLog.slice(3)).toEqual([
-    { op: "verify" },
-    { op: "disconnect" },
+    { op: "verify", host: "github.com" },
+    { op: "disconnect", host: "github.com" },
   ]);
 });
 

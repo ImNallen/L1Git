@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use l1_git_host::{Endpoints, GhChoice, Host, HostConfig, Request, VaultChoice, run};
+use l1_git_host::{Endpoints, GhChoice, HostConfig, Hosts, Request, VaultChoice, run};
 use serde_json::{Value, json};
 
 use crate::support::{FakeGh, FakeGitHub, Reply};
@@ -11,7 +11,7 @@ use crate::support::{FakeGh, FakeGitHub, Reply};
 pub struct World {
     pub dir: tempfile::TempDir,
     pub github: FakeGitHub,
-    pub host: Host,
+    pub host: Hosts,
     gh: FakeGh,
 }
 
@@ -22,7 +22,7 @@ pub fn attempt() -> String {
 }
 
 pub fn pull() -> Value {
-    json!({"repository": {"owner": "octo", "repo": "app"}, "number": 12})
+    json!({"repository": {"host": "github.com", "owner": "octo", "repo": "app"}, "number": 12})
 }
 
 impl World {
@@ -39,12 +39,12 @@ impl World {
             host,
             gh,
         };
-        world.send(json!({"op": "connectGh", "login": "octo"}));
+        world.send(json!({"op": "connectGh", "host": "github.com", "login": "octo"}));
         world
     }
 
-    fn host_on(dir: &tempfile::TempDir, github: &FakeGitHub, gh: &FakeGh) -> Host {
-        Host::new(HostConfig {
+    fn host_on(dir: &tempfile::TempDir, github: &FakeGitHub, gh: &FakeGh) -> Hosts {
+        Hosts::new(HostConfig {
             dir: dir.path().to_owned(),
             vault: VaultChoice::Memory,
             gh: GhChoice::At(gh.path()),
@@ -59,9 +59,12 @@ impl World {
 
     /// Another L1 Git on the same folder, signed in again: the app after a
     /// restart, or a second process.
-    pub fn restarted(&self) -> Host {
+    pub fn restarted(&self) -> Hosts {
         let host = Self::host_on(&self.dir, &self.github, &self.gh);
-        ask(&host, json!({"op": "connectGh", "login": "octo"}));
+        ask(
+            &host,
+            json!({"op": "connectGh", "host": "github.com", "login": "octo"}),
+        );
         host
     }
 
@@ -118,7 +121,7 @@ impl World {
     }
 }
 
-pub fn ask(host: &Host, request: Value) -> Value {
+pub fn ask(host: &Hosts, request: Value) -> Value {
     let request: Request = serde_json::from_value(request).unwrap();
     let reply = match run(host, request) {
         Ok(response) => serde_json::to_value(response).unwrap(),
@@ -134,11 +137,11 @@ fn merge(request: &mut Value, more: Value) {
     }
 }
 
-pub fn write_on(host: &Host, attempt: &str, write: Value, drafts: Value) -> Value {
+pub fn write_on(host: &Hosts, attempt: &str, write: Value, drafts: Value) -> Value {
     write_as(host, "octo", attempt, write, drafts)
 }
 
-pub fn write_as(host: &Host, login: &str, attempt: &str, write: Value, drafts: Value) -> Value {
+pub fn write_as(host: &Hosts, login: &str, attempt: &str, write: Value, drafts: Value) -> Value {
     let mut request = json!({"op": "write", "asLogin": login, "attempt": attempt, "write": write, "drafts": drafts});
     merge(&mut request, pull());
     let reply = ask(host, request);
@@ -146,7 +149,7 @@ pub fn write_as(host: &Host, login: &str, attempt: &str, write: Value, drafts: V
     reply["data"].clone()
 }
 
-pub fn check_on(host: &Host) -> Value {
+pub fn check_on(host: &Hosts) -> Value {
     let mut request = json!({"op": "check", "asLogin": "octo"});
     merge(&mut request, pull());
     let reply = ask(host, request);
@@ -154,7 +157,7 @@ pub fn check_on(host: &Host) -> Value {
     reply["data"].clone()
 }
 
-pub fn drafts_on(host: &Host, change: Value) -> Value {
+pub fn drafts_on(host: &Hosts, change: Value) -> Value {
     let mut request = json!({"op": "drafts", "login": "octo", "change": change});
     merge(&mut request, pull());
     let reply = ask(host, request);

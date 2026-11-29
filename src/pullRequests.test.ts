@@ -2,25 +2,24 @@ import { expect, it, vi } from "vitest";
 import type { HostRequest } from "./domain/host";
 import { createHostClient } from "./host";
 import { createPullRequests, stamp } from "./pullRequests";
+import { githubComHost } from "./test/fixtures";
 
 const signedOut = (revision: number, ended: unknown = null) => ({
   revision,
-  github: { kind: "notConnected", ended },
-  deviceSignIn: false,
-  deviceCode: null,
+  hosts: [githubComHost({ kind: "notConnected", ended } as never)],
 });
 const signedIn = (revision: number, login = "octo", connectedAt = 1) => ({
   revision,
-  github: {
-    kind: "connected",
-    login,
-    api: "https://api.github.com/",
-    method: "gh",
-    access: "private",
-    connectedAt,
-  },
-  deviceSignIn: false,
-  deviceCode: null,
+  hosts: [
+    githubComHost({
+      kind: "connected",
+      login,
+      api: "https://api.github.com/",
+      method: "gh",
+      access: "private",
+      connectedAt,
+    }),
+  ],
 });
 const revoked = {
   kind: "signedOut",
@@ -82,7 +81,7 @@ const pull = (number: number) => ({
 });
 
 const open = (repo: string) => ({
-  repository: { owner: "octo", repo },
+  repository: { host: "github.com", owner: "octo", repo },
   list: "open" as const,
 });
 const empty = {
@@ -129,11 +128,10 @@ async function becomes(
   { host, transport, replies }: ReturnType<typeof setup>,
   status: ReturnType<typeof signedIn> | ReturnType<typeof signedOut>,
 ) {
-  const call =
-    status.github.kind === "connected"
-      ? host.connectGh("hubot")
-      : host.disconnect();
-  const op = status.github.kind === "connected" ? "connectGh" : "disconnect";
+  const connects = status.hosts[0]!.github.kind === "connected";
+  const github = host.on("github.com");
+  const call = connects ? github.connectGh("hubot") : github.disconnect();
+  const op = connects ? "connectGh" : "disconnect";
   replies[transport.mock.calls.length - 1]?.resolve({ op, status });
   await call;
 }
@@ -210,7 +208,10 @@ it("keeps the last value while reading and after a failure, until a success", as
 
 it("stamps a value with when its read was asked, and keeps that stamp through a failure", async () => {
   const { details, replies } = await connected();
-  const of = { repository: { owner: "octo", repo: "app" }, number: 12 };
+  const of = {
+    repository: { host: "github.com", owner: "octo", repo: "app" },
+    number: 12,
+  };
   const first = details.refresh(of);
   const answered = stamp();
   replies[1]?.resolve(pull(12));
@@ -250,7 +251,7 @@ it("gives a new snapshot only when an answer changes, and tells its listeners", 
 it("reads single pull requests by number", async () => {
   const { details, transport, replies } = await connected();
   const of = (number: number) => ({
-    repository: { owner: "octo", repo: "app" },
+    repository: { host: "github.com", owner: "octo", repo: "app" },
     number,
   });
   const seven = details.refresh(of(7));
@@ -280,7 +281,7 @@ it("empties everything, and signs Settings out, when a read finds the token revo
   const { host, lists, replies } = world;
   const shown: unknown[] = [];
   const look = () => {
-    if (host.read().status?.github.kind === "notConnected")
+    if (host.read().status?.hosts[0]?.github.kind === "notConnected")
       shown.push(lists.read()(open("app")));
   };
   host.subscribe(look);

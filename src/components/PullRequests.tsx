@@ -3,7 +3,12 @@ import type { Ref } from "react";
 import { GitPullRequest } from "lucide-react";
 import { flushSync } from "react-dom";
 import type { HostStatus } from "../domain/host";
-import { elsewhereText, viewLabels } from "../domain/pullRequestList";
+import { githubCom, hostOf } from "../domain/host";
+import {
+  elsewhereText,
+  signedOutText,
+  viewLabels,
+} from "../domain/pullRequestList";
 import type { ListModel, Row } from "../domain/pullRequestList";
 import { mac } from "../repositories";
 import { focusIsShown } from "../shell/dom";
@@ -214,12 +219,17 @@ function Screen({
     },
   }));
 
-  const github = status?.github;
-  const listing = github?.kind === "connected" && saved.listed.length > 0;
+  const signedIn =
+    status?.hosts.some(({ github }) => github.kind === "connected") ?? false;
+  const github = status && hostOf(status, githubCom)?.github;
+  const listing = signedIn && saved.listed.length > 0;
   const offline = state.notices.find(({ kind }) => kind === "offline");
   const asOf = offline?.kind === "offline" ? offline.at : null;
   const footnotes = [
     ...(listing && model.body.kind !== "loading" ? model.cuts : []),
+    ...(listing && saved.signedOut.length > 0
+      ? [signedOutText(saved.signedOut.length)]
+      : []),
     ...(listing && saved.elsewhere > 0 ? [elsewhereText(saved.elsewhere)] : []),
   ];
 
@@ -314,7 +324,7 @@ function Screen({
           />
         )}
         <div ref={scroller} className="pull-scroll" aria-busy={state.reading}>
-          {github === undefined ? (
+          {!status ? (
             hostProblem !== null && (
               <Empty
                 title="Couldn't check the GitHub connection"
@@ -322,17 +332,26 @@ function Screen({
                 action={{ label: "Try again", run: onCheckHost }}
               />
             )
-          ) : github.kind === "notConnected" ? (
+          ) : !signedIn ? (
             <div className="pull-no-host">
-              <NoHost ended={github.ended} onSignIn={onSignIn} />
+              <NoHost
+                ended={github?.kind === "notConnected" ? github.ended : null}
+                onSignIn={onSignIn}
+              />
             </div>
           ) : saved.listed.length === 0 ? (
-            !saved.opening && (
+            !saved.opening &&
+            (saved.signedOut.length > 0 ? (
+              <Empty
+                title="No saved repository is on a GitHub you're signed in to"
+                detail={`${signedOutText(saved.signedOut.length)} Sign in from Settings › Hosts.`}
+              />
+            ) : (
               <Empty
                 title="No saved repository is on GitHub"
-                detail="L1 Git lists pull requests of saved repositories that have a github.com remote."
+                detail="L1 Git lists pull requests of saved repositories that have a remote on a GitHub in Settings › Hosts."
               />
-            )
+            ))
           ) : (
             <Body
               body={model.body}

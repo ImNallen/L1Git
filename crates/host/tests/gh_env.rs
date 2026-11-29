@@ -3,7 +3,7 @@
 #[allow(dead_code)]
 mod support;
 
-use l1_git_host::{Endpoints, GhChoice, Host, HostConfig, Request, VaultChoice, run};
+use l1_git_host::{Endpoints, GhChoice, HostConfig, Hosts, Request, VaultChoice, run};
 use support::{FakeGh, FakeGitHub, Reply};
 
 /// The only test in this binary, because it sets environment tokens that gh
@@ -21,7 +21,7 @@ fn environment_tokens_never_reach_gh() {
     let github = FakeGitHub::start();
     github.answer("gho_octo", Reply::user("octo", 1, Some("repo")));
     github.answer("gho_environment", Reply::user("octo", 1, Some("repo")));
-    let host = Host::new(HostConfig {
+    let host = Hosts::new(HostConfig {
         dir: dir.path().to_owned(),
         vault: VaultChoice::Memory,
         gh: GhChoice::At(gh.path()),
@@ -29,13 +29,18 @@ fn environment_tokens_never_reach_gh() {
         client_id: None,
     });
 
-    let probe = run(&host, serde_json::from_str(r#"{"op":"probeGh"}"#).unwrap()).unwrap();
+    let probe = run(
+        &host,
+        serde_json::from_str(r#"{"op":"probeGh","host":"github.com"}"#).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         serde_json::to_value(probe).unwrap()["data"]["kind"],
         "ready",
         "gh reported the environment token's account"
     );
-    let request: Request = serde_json::from_str(r#"{"op":"connectGh","login":"octo"}"#).unwrap();
+    let request: Request =
+        serde_json::from_str(r#"{"op":"connectGh","host":"github.com","login":"octo"}"#).unwrap();
     run(&host, request).unwrap();
     let sent: Vec<_> = github
         .seen()

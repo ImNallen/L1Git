@@ -1,15 +1,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use l1_git_host::{Endpoints, ErrorKind, GhChoice, Host, HostConfig, Request, VaultChoice, run};
+use l1_git_host::{Endpoints, ErrorKind, GhChoice, HostConfig, Hosts, Request, VaultChoice, run};
 use serde_json::{Value, json};
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const NEXT: &str = "2222222222222222222222222222222222222222";
 
 /// No sign-in, no gh and no network: drafts are kept on this machine alone.
-fn open(dir: &Path, github: Endpoints) -> Host {
-    Host::new(HostConfig {
+fn open(dir: &Path, github: Endpoints) -> Hosts {
+    Hosts::new(HostConfig {
         dir: dir.to_owned(),
         vault: VaultChoice::Memory,
         gh: GhChoice::At(PathBuf::from("/nonexistent/gh")),
@@ -18,7 +18,7 @@ fn open(dir: &Path, github: Endpoints) -> Host {
     })
 }
 
-fn host(dir: &Path) -> Host {
+fn host(dir: &Path) -> Hosts {
     open(dir, Endpoints::github_com())
 }
 
@@ -26,13 +26,13 @@ fn pull(login: &str, repo: &str, number: u32, change: Value) -> Value {
     json!({
         "op": "drafts",
         "login": login,
-        "repository": {"owner": "octo", "repo": repo},
+        "repository": {"host": "github.com", "owner": "octo", "repo": repo},
         "number": number,
         "change": change,
     })
 }
 
-fn ask(host: &Host, request: Value) -> Result<Value, ErrorKind> {
+fn ask(host: &Hosts, request: Value) -> Result<Value, ErrorKind> {
     let request: Request = serde_json::from_value(request).expect("a drafts request");
     match run(host, request) {
         Ok(response) => {
@@ -44,7 +44,7 @@ fn ask(host: &Host, request: Value) -> Result<Value, ErrorKind> {
     }
 }
 
-fn on(host: &Host, change: Value) -> Value {
+fn on(host: &Hosts, change: Value) -> Value {
     ask(host, pull("octo", "app", 1, change)).expect("the drafts answer")
 }
 
