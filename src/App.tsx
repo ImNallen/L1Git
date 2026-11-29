@@ -113,7 +113,7 @@ export function App({ initialTheme }: { initialTheme: ThemeSettings }) {
   const active = useActiveWorktree(view.snapshot, app.selection, app.changes);
   const loop = useWriteLoop({
     app,
-    snapshotRoot: view.snapshot?.root ?? null,
+    snapshot: view.snapshot,
     overview,
     opened,
     active,
