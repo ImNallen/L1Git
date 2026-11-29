@@ -1,3 +1,4 @@
+mod config_file;
 mod hooks;
 mod merge_tree;
 mod mutation;
@@ -6,6 +7,7 @@ mod process;
 mod windows;
 mod write;
 
+pub(crate) use config_file::{install_config_values, install_tracking};
 pub(crate) use hooks::{HOOK_OFF, NoHooks, defined as defined_hooks};
 pub(crate) use merge_tree::{Merging, listed_paths, merge_tree};
 pub(crate) use mutation::{
@@ -14,9 +16,7 @@ pub(crate) use mutation::{
 use process::Group;
 pub(crate) use process::HeldIndexLock;
 pub use process::stop_all_git;
-pub(crate) use write::{
-    LocalWrite, Write, WriteDeadline, Wrote, install_config_values, install_tracking,
-};
+pub(crate) use write::{LocalWrite, Write, WriteDeadline, Wrote};
 
 use crate::{ErrorKind, RepositoryError};
 use std::{
