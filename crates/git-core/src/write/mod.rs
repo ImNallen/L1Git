@@ -4,6 +4,7 @@
 )]
 
 mod branches;
+mod change;
 mod checkout;
 mod commit;
 mod conflicts;
@@ -17,6 +18,7 @@ mod rebase;
 mod refresh;
 mod refs;
 mod replay;
+mod repo;
 mod resolution;
 mod stash;
 mod store;
@@ -25,13 +27,12 @@ mod txn;
 mod worktrees;
 
 use crate::{
-    BranchRef, Coordinator, ErrorKind, Head, Oid, RemoteRef, RepositoryError, StagedStamp,
-    StaleReason, StatusEntry,
-    git::{self, Deadline, LocalWrite, WriteDeadline},
-    repository,
+    BranchRef, Coordinator, Head, Oid, RemoteRef, RepositoryError, StagedStamp, StatusEntry,
+    git::{LocalWrite, WriteDeadline},
 };
 pub(crate) use branches::merged_within;
 pub use branches::{BranchTip, Start};
+use change::{Change, Direction, Restored};
 pub(crate) use conflicts::{conflict_summary_within, whole_file_within};
 pub(crate) use merge::operation_within;
 pub use merge::{
@@ -46,15 +47,15 @@ pub use pull_request::{
 };
 pub use rebase::{RebaseOf, RebaseProgress};
 pub use replay::{ReplayKind, ReplayOf, ReplayPrediction, ReplayProgress, ReplayReview};
+use repo::Repo;
 pub(crate) use resolution::conflict_file_within;
 use serde::{Deserialize, Serialize};
 pub use stash::StashTip;
 use std::{
     fmt,
-    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
-use store::{EntryObjects, LockedStore, Log, Objects, Position, Step};
+use store::{LockedStore, Log, Position};
 pub use tags::TagTip;
 pub(crate) use txn::{
     CommitTxn, MergeIndexTxn, MergeTxn, Outside, Published, RebaseTxn, RefTxn, ReplayTxn,
@@ -292,310 +293,6 @@ impl fmt::Display for EntryId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "domain", rename_all = "camelCase")]
-enum Change {
-    Index(index::IndexChange),
-    Resolution(resolution::ResolutionChange),
-    Whole(conflicts::WholeChange),
-    Ref(refs::RefChange),
-    Discard(discard::DiscardChange),
-    Branch(branches::BranchChange),
-    Checkout(checkout::CheckoutChange),
-    Tag(tags::TagChange),
-    Stash(stash::StashChange),
-    Replay(replay::ReplayChange),
-    Rebase(rebase::RebaseChange),
-}
-
-impl From<resolution::ResolutionChange> for Change {
-    fn from(change: resolution::ResolutionChange) -> Self {
-        Self::Resolution(change)
-    }
-}
-
-impl From<conflicts::WholeChange> for Change {
-    fn from(change: conflicts::WholeChange) -> Self {
-        Self::Whole(change)
-    }
-}
-
-impl From<discard::DiscardChange> for Change {
-    fn from(change: discard::DiscardChange) -> Self {
-        Self::Discard(change)
-    }
-}
-
-impl From<branches::BranchChange> for Change {
-    fn from(change: branches::BranchChange) -> Self {
-        Self::Branch(change)
-    }
-}
-
-impl From<checkout::CheckoutChange> for Change {
-    fn from(change: checkout::CheckoutChange) -> Self {
-        Self::Checkout(change)
-    }
-}
-
-impl From<tags::TagChange> for Change {
-    fn from(change: tags::TagChange) -> Self {
-        Self::Tag(change)
-    }
-}
-
-impl From<stash::StashChange> for Change {
-    fn from(change: stash::StashChange) -> Self {
-        Self::Stash(change)
-    }
-}
-
-impl From<rebase::RebaseChange> for Change {
-    fn from(change: rebase::RebaseChange) -> Self {
-        Self::Rebase(change)
-    }
-}
-
-impl From<replay::ReplayChange> for Change {
-    fn from(change: replay::ReplayChange) -> Self {
-        Self::Replay(change)
-    }
-}
-
-impl Change {
-    fn objects(&self) -> Objects {
-        match self {
-            Self::Index(change) => Objects::exact(change.objects()),
-            Self::Ref(change) => change.objects(),
-            Self::Rebase(change) => change.objects(),
-            Self::Stash(change) => Objects::exact(change.objects()),
-            Self::Whole(change) => change.objects(),
-            Self::Resolution(_)
-            | Self::Discard(_)
-            | Self::Branch(_)
-            | Self::Checkout(_)
-            | Self::Tag(_)
-            | Self::Replay(_) => Objects::default(),
-        }
-    }
-
-    fn step(
-        &self,
-        repo: &Repo,
-        store: &LockedStore,
-        entry: &EntryObjects,
-        step: Step,
-        direction: Direction,
-        deadline: WriteDeadline,
-    ) -> Result<Option<Published>, RepositoryError> {
-        match self {
-            Self::Index(change) => {
-                let txn = Txn::begin(repo, deadline)?;
-                index::restore(&txn, entry, change, direction)?.finish(txn, store, step, self)
-            }
-            Self::Resolution(change) => {
-                let txn = Txn::begin(repo, deadline)?;
-                resolution::step(&txn, entry, change, direction)?;
-                Ok(Some(txn.commit_step(store, step, self)?))
-            }
-            Self::Whole(change) => {
-                let txn = Txn::begin(repo, deadline)?;
-                conflicts::step(&txn, entry, change, direction)?.finish(txn, store, step, self)
-            }
-            Self::Ref(change) => {
-                refs::restore(repo, entry, change, direction, deadline)?;
-                store.save(step.log())?;
-                Ok(None)
-            }
-            Self::Discard(change) => {
-                let txn = Txn::begin(repo, deadline)?;
-                discard::step(&txn, entry, change, direction)?.finish(txn, store, step, self)
-            }
-            Self::Branch(change) => {
-                branches::step(repo, entry, change, direction, deadline)?;
-                store.save(step.log())?;
-                Ok(None)
-            }
-            Self::Tag(change) => {
-                tags::step(repo, entry, change, direction, deadline)?;
-                store.save(step.log())?;
-                Ok(None)
-            }
-            Self::Checkout(change) => {
-                let trouble = checkout::step(repo, entry, change, direction, deadline)?;
-                store.save(step.log())?;
-                trouble.map_or(Ok(None), Err)
-            }
-            Self::Stash(change) => {
-                stash::step(repo, store, entry, change, step, direction, deadline)
-            }
-            Self::Replay(change) => {
-                replay::step(repo, entry, change, direction, deadline)?;
-                store.save(step.log())?;
-                Ok(None)
-            }
-            Self::Rebase(change) => {
-                rebase::step(repo, entry, change, direction, deadline)?;
-                store.save(step.log())?;
-                Ok(None)
-            }
-        }
-    }
-
-    const fn step_write(&self, direction: Direction) -> Option<LocalWrite> {
-        match (self, direction) {
-            (Self::Checkout(_), Direction::Undo) => Some(LocalWrite::UndoCheckout),
-            (Self::Checkout(_), Direction::Redo) => Some(LocalWrite::RedoCheckout),
-            (Self::Stash(_), Direction::Undo) => Some(LocalWrite::UndoStash),
-            (Self::Stash(_), Direction::Redo) => Some(LocalWrite::RedoStash),
-            (Self::Replay(_), Direction::Undo) => Some(LocalWrite::UndoReplay),
-            (Self::Replay(_), Direction::Redo) => Some(LocalWrite::RedoReplay),
-            (Self::Rebase(_), Direction::Undo) => Some(LocalWrite::UndoRebase),
-            (Self::Rebase(_), Direction::Redo) => Some(LocalWrite::RedoRebase),
-            (
-                Self::Resolution(_)
-                | Self::Whole(_)
-                | Self::Index(_)
-                | Self::Ref(_)
-                | Self::Discard(_)
-                | Self::Branch(_)
-                | Self::Tag(_),
-                _,
-            ) => None,
-        }
-    }
-
-    fn landed(
-        &self,
-        repo: &Repo,
-        entry: &EntryObjects,
-        deadline: WriteDeadline,
-    ) -> Result<Option<Self>, RepositoryError> {
-        match self {
-            Self::Resolution(change) => {
-                Ok(resolution::landed(repo, entry, change, deadline)?.then(|| self.clone()))
-            }
-            Self::Whole(change) => {
-                Ok(conflicts::landed(repo, entry, change, deadline)?.map(Self::Whole))
-            }
-            Self::Index(change) => Ok(index::landed(repo, change, deadline)?.then(|| self.clone())),
-            Self::Ref(_) | Self::Discard(_) => Ok(Some(self.clone())),
-            Self::Branch(change) => Ok(branches::landed(repo, change, deadline)?.map(Self::Branch)),
-            Self::Checkout(change) => {
-                Ok(checkout::landed(repo, change, deadline)?.map(Self::Checkout))
-            }
-            Self::Tag(change) => Ok(tags::landed(repo, change, deadline)?.map(Self::Tag)),
-            Self::Stash(change) => {
-                Ok(stash::landed(repo, entry, change, deadline)?.map(Self::Stash))
-            }
-            Self::Replay(change) => Ok(replay::landed(repo, change, deadline)?.map(Self::Replay)),
-            Self::Rebase(change) => Ok(rebase::landed(repo, change, deadline)?.map(Self::Rebase)),
-        }
-    }
-
-    const fn repository_wide(&self) -> bool {
-        match self {
-            Self::Branch(_) | Self::Tag(_) => true,
-            Self::Stash(change) => change.repository_wide(),
-            Self::Resolution(_)
-            | Self::Whole(_)
-            | Self::Index(_)
-            | Self::Ref(_)
-            | Self::Discard(_)
-            | Self::Checkout(_)
-            | Self::Replay(_)
-            | Self::Rebase(_) => false,
-        }
-    }
-
-    const fn keeps_overwritten_files(&self) -> bool {
-        match self {
-            Self::Discard(_) => true,
-            Self::Resolution(_)
-            | Self::Whole(_)
-            | Self::Index(_)
-            | Self::Ref(_)
-            | Self::Branch(_)
-            | Self::Checkout(_)
-            | Self::Tag(_)
-            | Self::Stash(_)
-            | Self::Replay(_)
-            | Self::Rebase(_) => false,
-        }
-    }
-
-    fn remove_copies_beside(&self, applied: &Applied) {
-        match self {
-            Self::Resolution(change) => files::remove_copy_beside(applied, &change.file.path),
-            Self::Whole(change) => files::remove_copy_beside(applied, &change.file.path),
-            Self::Discard(change) => discard::remove_copies_beside(applied, change),
-            Self::Index(_)
-            | Self::Ref(_)
-            | Self::Branch(_)
-            | Self::Checkout(_)
-            | Self::Tag(_)
-            | Self::Stash(_)
-            | Self::Replay(_)
-            | Self::Rebase(_) => {}
-        }
-    }
-
-    fn touches_skip_worktree(&self) -> bool {
-        match self {
-            Self::Index(change) => change.touches_skip_worktree(),
-            Self::Stash(change) => change.touches_skip_worktree(),
-            Self::Resolution(_)
-            | Self::Whole(_)
-            | Self::Ref(_)
-            | Self::Discard(_)
-            | Self::Branch(_)
-            | Self::Checkout(_)
-            | Self::Tag(_)
-            | Self::Replay(_)
-            | Self::Rebase(_) => false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Restored {
-    AlreadyThere,
-    Staged,
-}
-
-impl Restored {
-    fn finish(
-        self,
-        txn: Txn<'_>,
-        store: &LockedStore,
-        step: Step,
-        change: &Change,
-    ) -> Result<Option<Published>, RepositoryError> {
-        match self {
-            Self::AlreadyThere => {
-                store.save(step.log())?;
-                Ok(None)
-            }
-            Self::Staged => Ok(Some(txn.commit_step(store, step, change)?)),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Direction {
-    Undo,
-    Redo,
-}
-
-impl Direction {
-    const fn write(self) -> LocalWrite {
-        match self {
-            Self::Undo => LocalWrite::Undo,
-            Self::Redo => LocalWrite::Redo,
-        }
-    }
-}
-
 impl Operation {
     fn local_write(&self) -> LocalWrite {
         match self {
@@ -766,103 +463,6 @@ struct Writing<'a> {
     log: &'a Log,
     deadline: WriteDeadline,
     operation: &'a Operation,
-}
-
-struct Repo {
-    root: PathBuf,
-    common_dir: PathBuf,
-    git_dir: PathBuf,
-    index: PathBuf,
-    objects: PathBuf,
-    /// Where Git looks for the `post-index-change` hook, after
-    /// `core.hooksPath`. Relative, because an absolute form fails when
-    /// `core.hooksPath` is `/dev/null`.
-    hook: PathBuf,
-    null_oid: String,
-}
-
-impl Repo {
-    fn open(path: &str, deadline: Deadline) -> Result<Self, RepositoryError> {
-        let root = repository::root(path, deadline)?;
-        let output = git::read(
-            &root,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-common-dir",
-                "--absolute-git-dir",
-                "--git-path",
-                "index",
-                "--git-path",
-                "objects",
-                "--path-format=relative",
-                "--git-path",
-                "hooks/post-index-change",
-                "--show-object-format",
-            ],
-            deadline,
-        )?;
-        let text = String::from_utf8(output).map_err(|_| repository::non_utf8_path())?;
-        let [common_dir, git_dir, index, objects, hook, format] =
-            text.lines().collect::<Vec<_>>()[..]
-        else {
-            return Err(git::malformed());
-        };
-        let null_oid = match format {
-            "sha1" => "0".repeat(40),
-            "sha256" => "0".repeat(64),
-            _ => return Err(git::malformed()),
-        };
-        Ok(Self {
-            common_dir: repository::canonical(common_dir)?,
-            git_dir: git_dir.into(),
-            index: index.into(),
-            objects: objects.into(),
-            hook: root.join(hook),
-            null_oid,
-            root,
-        })
-    }
-
-    fn root(&self) -> String {
-        self.root.to_string_lossy().into_owned()
-    }
-
-    fn head(&self, deadline: WriteDeadline) -> Result<Head, RepositoryError> {
-        repository::head(&self.root, deadline.reads())
-    }
-
-    fn head_as_seen(
-        &self,
-        expect: &Expect,
-        deadline: WriteDeadline,
-    ) -> Result<Head, RepositoryError> {
-        let head = self.head(deadline)?;
-        if head != expect.head {
-            return Err(RepositoryError::stale(
-                StaleReason::HeadMoved,
-                "HEAD moved since L1 Git read this worktree. Refresh and try again.",
-            ));
-        }
-        Ok(head)
-    }
-
-    fn worktree(&self, root: &str, deadline: Deadline) -> Result<Self, RepositoryError> {
-        match Self::open(root, deadline) {
-            Ok(repo) if repo.common_dir == self.common_dir => Ok(repo),
-            Ok(_)
-            | Err(RepositoryError {
-                kind: ErrorKind::MissingPath | ErrorKind::NotRepository,
-                ..
-            }) => Err(RepositoryError::new(
-                ErrorKind::MissingPath,
-                format!(
-                    "{root} is no longer a worktree of this repository, so L1 Git cannot change it."
-                ),
-            )),
-            Err(error) => Err(error),
-        }
-    }
 }
 
 impl Coordinator {
