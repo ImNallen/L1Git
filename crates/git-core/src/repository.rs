@@ -1,24 +1,28 @@
 use crate::{
-    Base, BaseDetail, Branch, ChangeStatus, ChangedFile, Commit, CommitDetail, Comparison,
-    ErrorKind, FilePatch, Head, LineStats, Oid, PatchContext, Remote, RepositoryError,
-    RepositoryRefs, RepositorySnapshot, Squash, Stash, Submodule, Tag, Target, TargetDetail,
-    Worktree,
+    Base, Branch, Commit, Comparison, ErrorKind, Head, Remote, RepositoryError, RepositoryRefs,
+    RepositorySnapshot, Stash, Submodule, Tag, Worktree,
     git::{self, Deadline, LocalRead},
-    remotes, status,
+    remotes,
 };
 use std::{
-    collections::HashMap,
     panic,
     path::{Path, PathBuf},
     thread,
 };
 
+mod compare;
+mod squashes;
+
+pub use compare::{LINE_STATS_LIMIT, commit_detail, file_patch, line_stats};
+pub(crate) use compare::{
+    change_status, commit_detail_within, file_patch_within, line_stats_within, text_patch,
+    unavailable_commit, verify_commit,
+};
+use squashes::squashes;
+
 pub const HISTORY_PAGE: usize = 1_000;
 pub(crate) const PATCH_LIMIT: usize = 1024 * 1024;
-pub const LINE_STATS_LIMIT: usize = 500;
 pub(crate) const COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%s%x00%an%x00%ae%x00%at";
-const SQUASH_SCAN_LIMIT: usize = 2000;
-const SQUASH_BRANCH_LIMIT: usize = 1000;
 
 pub(crate) fn root(path: &str, deadline: Deadline) -> Result<PathBuf, RepositoryError> {
     let path = Path::new(path).canonicalize().map_err(|_| {
@@ -62,6 +66,24 @@ fn non_utf8_repository() -> RepositoryError {
     RepositoryError::new(
         ErrorKind::UnsupportedPath,
         "Repository paths must be valid UTF-8.",
+    )
+}
+
+pub(crate) fn unchanged_path(comparison: &Comparison) -> RepositoryError {
+    RepositoryError::new(
+        ErrorKind::UnchangedPath,
+        if matches!(comparison.base, Base::FirstParent {}) {
+            "This file did not change in the selected commit. Choose one of its changed paths."
+        } else {
+            "This file is the same at both ends of the comparison. Choose one of its changed paths."
+        },
+    )
+}
+
+pub(crate) fn non_utf8_path() -> RepositoryError {
+    RepositoryError::new(
+        ErrorKind::UnsupportedPath,
+        "L1 Git cannot open diffs for file names that are not valid UTF-8.",
     )
 }
 
@@ -311,7 +333,7 @@ pub(crate) fn worktree_records(
         .collect()
 }
 
-fn worktrees(root: &Path, deadline: Deadline) -> Result<Vec<Worktree>, RepositoryError> {
+pub(super) fn worktrees(root: &Path, deadline: Deadline) -> Result<Vec<Worktree>, RepositoryError> {
     Ok(worktree_records(root, deadline)?
         .into_iter()
         .filter(|record| !record.prunable)
@@ -587,592 +609,8 @@ pub(crate) fn snapshot_within(
     })
 }
 
-/// Pairs each branch tip that no loaded commit builds on with a newer commit
-/// whose patch equals the branch's changes since it forked.
-fn squashes(
-    root: &Path,
-    commits: &[Commit],
-    deadline: Deadline,
-) -> Result<Vec<Squash>, RepositoryError> {
-    let index: HashMap<&str, usize> = commits
-        .iter()
-        .enumerate()
-        .map(|(position, commit)| (commit.oid.as_str(), position))
-        .collect();
-    let mut children = vec![0; commits.len()];
-    for commit in commits {
-        for parent in &commit.parents {
-            if let Some(&position) = index.get(parent.as_str()) {
-                children[position] += 1;
-            }
-        }
-    }
-    let fork = |tip: usize| {
-        let mut at = tip;
-        for _ in 0..SQUASH_BRANCH_LIMIT {
-            let parent = *index.get(commits[at].parents.first()?.as_str())?;
-            if children[parent] > 1 {
-                return Some(parent);
-            }
-            at = parent;
-        }
-        None
-    };
-    let branches: Vec<(usize, usize)> = (0..commits.len())
-        .filter(|&tip| children[tip] == 0)
-        .filter_map(|tip| Some((tip, fork(tip)?)))
-        .collect();
-    // Topological order lists a branch's own commits below its tip, so every
-    // commit above the tip is outside the branch.
-    let mut earliest_tip_below = i64::MAX;
-    let mut tips = branches.iter().rev().peekable();
-    let mut candidates = Vec::new();
-    for position in (0..commits.len()).rev() {
-        let commit = &commits[position];
-        if commit.parents.len() == 1 && commit.timestamp >= earliest_tip_below {
-            candidates.push(position);
-        }
-        if let Some(&&(tip, _)) = tips.peek()
-            && tip == position
-        {
-            earliest_tip_below = earliest_tip_below.min(commit.timestamp);
-            tips.next();
-        }
-    }
-    candidates.reverse();
-    candidates.truncate(SQUASH_SCAN_LIMIT);
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-    // Diffing every candidate costs far more than listing the paths it
-    // changes, so only commits that change a branch's exact paths get diffed.
-    let (branch_paths, candidate_paths) = in_parallel(
-        || changed_paths(root, ranges(commits, &branches), deadline),
-        || changed_paths(root, singles(commits, &candidates), deadline),
-    );
-    let (branch_paths, candidate_paths) = (branch_paths?, candidate_paths?);
-    let mut by_paths: HashMap<&str, Vec<usize>> = HashMap::new();
-    for &position in &candidates {
-        if let Some(paths) = candidate_paths.get(&commits[position].oid) {
-            by_paths.entry(paths).or_default().push(position);
-        }
-    }
-    let mut pairs = Vec::new();
-    for &(tip, base) in &branches {
-        let Some(matches) = branch_paths
-            .get(&commits[tip].oid)
-            .and_then(|paths| by_paths.get(paths.as_str()))
-        else {
-            continue;
-        };
-        for &position in matches {
-            if position < tip && commits[position].timestamp >= commits[tip].timestamp {
-                pairs.push(((tip, base), position));
-            }
-        }
-    }
-    if pairs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut paired_branches: Vec<_> = pairs.iter().map(|&(branch, _)| branch).collect();
-    paired_branches.dedup();
-    let mut paired_candidates: Vec<_> = pairs.iter().map(|&(_, position)| position).collect();
-    paired_candidates.sort_unstable();
-    paired_candidates.dedup();
-    let (branch_patches, candidate_patches) = in_parallel(
-        || patch_ids(root, ranges(commits, &paired_branches), deadline),
-        || patch_ids(root, singles(commits, &paired_candidates), deadline),
-    );
-    let (branch_patches, candidate_patches) = (branch_patches?, candidate_patches?);
-    Ok(pairs
-        .into_iter()
-        .filter(|&((tip, _), position)| {
-            branch_patches
-                .get(&commits[tip].oid)
-                .is_some_and(|patch| candidate_patches.get(&commits[position].oid) == Some(patch))
-        })
-        .map(|((tip, _), position)| Squash {
-            tip: commits[tip].oid.clone(),
-            commit: commits[position].oid.clone(),
-        })
-        .collect())
-}
-
-/// `git diff-tree --stdin` diffs `<tip> <base>` from the base to the tip and
-/// labels it with the tip, so a tip that is also another branch's squash
-/// commit needs its range and its own commit read in separate runs.
-fn ranges(commits: &[Commit], branches: &[(usize, usize)]) -> Vec<u8> {
-    branches
-        .iter()
-        .flat_map(|&(tip, base)| {
-            format!("{} {}\n", commits[tip].oid, commits[base].oid).into_bytes()
-        })
-        .collect()
-}
-
-fn singles(commits: &[Commit], positions: &[usize]) -> Vec<u8> {
-    positions
-        .iter()
-        .flat_map(|&position| format!("{}\n", commits[position].oid).into_bytes())
-        .collect()
-}
-
-fn in_parallel<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
-    thread::scope(|scope| {
-        let a = scope.spawn(a);
-        let b = b();
-        (joined(a), b)
-    })
-}
-
-fn joined<T>(handle: thread::ScopedJoinHandle<'_, T>) -> T {
+pub(super) fn joined<T>(handle: thread::ScopedJoinHandle<'_, T>) -> T {
     handle
         .join()
         .unwrap_or_else(|payload| panic::resume_unwind(payload))
-}
-
-/// Maps each commit `git diff-tree --stdin` reports to its changed paths, one
-/// `<status>\t<path>` line each. Empty diffs have no entry.
-fn changed_paths(
-    root: &Path,
-    input: Vec<u8>,
-    deadline: Deadline,
-) -> Result<HashMap<String, String>, RepositoryError> {
-    let output = git::read_with_input(
-        root,
-        &[
-            "diff-tree",
-            "--stdin",
-            "-r",
-            "--name-status",
-            "--no-renames",
-        ],
-        input,
-        deadline,
-    )?;
-    let mut changes: HashMap<String, String> = HashMap::new();
-    let mut current = None;
-    for line in git::text(&output).lines() {
-        if line.contains('\t') {
-            let oid = current.as_ref().ok_or_else(git::malformed)?;
-            let paths = changes.entry(String::clone(oid)).or_default();
-            paths.push_str(line);
-            paths.push('\n');
-        } else {
-            current = Some(line.to_owned());
-        }
-    }
-    Ok(changes)
-}
-
-/// Maps each commit `git diff-tree --stdin` reports to the stable patch ID of
-/// its diff. Empty diffs have no entry.
-fn patch_ids(
-    root: &Path,
-    input: Vec<u8>,
-    deadline: Deadline,
-) -> Result<HashMap<String, String>, RepositoryError> {
-    let diff = git::read_with_input(
-        root,
-        &[
-            "diff-tree",
-            "--stdin",
-            "-p",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-        ],
-        input,
-        deadline,
-    )?;
-    git::text(&git::read_with_input(
-        root,
-        &["patch-id", "--stable"],
-        diff,
-        deadline,
-    )?)
-    .lines()
-    .map(|line| {
-        let (patch, oid) = line.split_once(' ').ok_or_else(git::malformed)?;
-        Ok((oid.to_owned(), patch.to_owned()))
-    })
-    .collect()
-}
-
-fn read_commit(root: &Path, oid: &str, deadline: Deadline) -> Result<Commit, RepositoryError> {
-    verify_commit(root, oid, deadline)?;
-    let output = git::read(
-        root,
-        &["log", "-1", COMMIT_FORMAT, "-z", oid, "--"],
-        deadline,
-    )?;
-    parse_commits(&output)?
-        .into_iter()
-        .next()
-        .ok_or_else(git::malformed)
-}
-
-pub(crate) fn unavailable_commit() -> RepositoryError {
-    RepositoryError::new(
-        ErrorKind::InvalidOid,
-        "This commit is no longer available. Refresh the repository.",
-    )
-}
-
-pub(crate) fn verify_commit(
-    root: &Path,
-    oid: &str,
-    deadline: Deadline,
-) -> Result<(), RepositoryError> {
-    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(RepositoryError::new(
-            ErrorKind::InvalidOid,
-            "Choose a full commit ID from this repository's history.",
-        ));
-    }
-    let verified = git::run(
-        root,
-        &["rev-parse", "--verify", &format!("{oid}^{{commit}}")],
-        deadline,
-    )?;
-    if !verified.status.success() {
-        return Err(unavailable_commit());
-    }
-    Ok(())
-}
-
-enum Ends {
-    Trees { base: BaseDetail, target: Commit },
-    Worktree { base: Commit, root: PathBuf },
-}
-
-/// `diff-tree` reads `--root` as the empty tree.
-fn diff_from<'a>(base: &'a BaseDetail, target: &'a Commit) -> &'a str {
-    match base {
-        BaseDetail::Commit { commit } => &commit.oid,
-        BaseDetail::FirstParent | BaseDetail::EmptyTree => {
-            target.parents.first().map_or("--root", String::as_str)
-        }
-    }
-}
-
-fn ends(root: &Path, comparison: &Comparison, deadline: Deadline) -> Result<Ends, RepositoryError> {
-    match (&comparison.base, &comparison.target) {
-        (base, Target::Commit { oid }) => {
-            let target = read_commit(root, oid, deadline)?;
-            let base = match base {
-                Base::FirstParent {} if target.parents.is_empty() => BaseDetail::EmptyTree,
-                Base::FirstParent {} => BaseDetail::FirstParent,
-                Base::Commit { oid } => BaseDetail::Commit {
-                    commit: read_commit(root, oid, deadline)?,
-                },
-            };
-            Ok(Ends::Trees { base, target })
-        }
-        (Base::Commit { oid }, Target::Worktree { root: worktree }) => Ok(Ends::Worktree {
-            base: read_commit(root, oid, deadline)?,
-            root: worktree_root(root, worktree, deadline)?,
-        }),
-        (Base::FirstParent {}, Target::Worktree { .. }) => Err(RepositoryError::new(
-            ErrorKind::InvalidOid,
-            "Choose a commit to compare the working copy with.",
-        )),
-    }
-}
-
-fn worktree_root(
-    root: &Path,
-    worktree: &str,
-    deadline: Deadline,
-) -> Result<PathBuf, RepositoryError> {
-    let missing = || {
-        RepositoryError::new(
-            ErrorKind::MissingPath,
-            "This worktree is no longer listed. Refresh the repository.",
-        )
-    };
-    let worktree = Path::new(worktree).canonicalize().map_err(|_| missing())?;
-    worktrees(root, deadline)?
-        .into_iter()
-        .any(|listed| Path::new(&listed.root) == worktree)
-        .then_some(worktree)
-        .ok_or_else(missing)
-}
-
-pub fn commit_detail(path: &str, comparison: &Comparison) -> Result<CommitDetail, RepositoryError> {
-    commit_detail_within(path, comparison, Deadline::of(LocalRead::CommitDetail))
-}
-
-pub(crate) fn commit_detail_within(
-    path: &str,
-    comparison: &Comparison,
-    deadline: Deadline,
-) -> Result<CommitDetail, RepositoryError> {
-    let root = root(path, deadline)?;
-    Ok(match ends(&root, comparison, deadline)? {
-        Ends::Trees { base, target } => {
-            let message = git::line(&git::read(
-                &root,
-                &["show", "--no-patch", "--format=%B", &target.oid, "--"],
-                deadline,
-            )?);
-            let output = git::read(
-                &root,
-                &[
-                    "diff-tree",
-                    "--no-commit-id",
-                    "--name-status",
-                    "-r",
-                    "-z",
-                    "--no-renames",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    diff_from(&base, &target),
-                    &target.oid,
-                    "--",
-                ],
-                deadline,
-            )?;
-            CommitDetail {
-                base,
-                files: name_status(&output)?,
-                target: TargetDetail::Commit {
-                    commit: target,
-                    message,
-                },
-            }
-        }
-        Ends::Worktree { base, root } => CommitDetail {
-            files: status::worktree_changes(&root, &base.oid, deadline)?,
-            target: TargetDetail::Worktree {
-                head: head(&root, deadline)?,
-                root: root.to_string_lossy().into_owned(),
-            },
-            base: BaseDetail::Commit { commit: base },
-        },
-    })
-}
-
-pub(crate) fn name_status(output: &[u8]) -> Result<Vec<ChangedFile>, RepositoryError> {
-    let mut files = Vec::new();
-    if output.is_empty() {
-        return Ok(files);
-    }
-    let fields: Vec<_> = output
-        .strip_suffix(&[0])
-        .unwrap_or(output)
-        .split(|byte| *byte == 0)
-        .collect();
-    let mut records = fields.chunks_exact(2);
-    for row in records.by_ref() {
-        let [status, path] = row else {
-            return Err(git::malformed());
-        };
-        files.push(ChangedFile {
-            path: git::text(path),
-            status: change_status(status)?,
-        });
-    }
-    if !records.remainder().is_empty() {
-        return Err(git::malformed());
-    }
-    Ok(files)
-}
-
-pub(crate) fn change_status(status: &[u8]) -> Result<ChangeStatus, RepositoryError> {
-    Ok(match status {
-        b"A" => ChangeStatus::Added,
-        b"D" => ChangeStatus::Deleted,
-        b"M" | b"U" => ChangeStatus::Modified,
-        b"T" => ChangeStatus::TypeChanged,
-        _ => return Err(git::malformed()),
-    })
-}
-
-pub fn file_patch(
-    path: &str,
-    comparison: &Comparison,
-    file: &str,
-) -> Result<FilePatch, RepositoryError> {
-    file_patch_within(
-        path,
-        comparison,
-        file,
-        PatchContext::Hunks,
-        Deadline::of(LocalRead::FilePatch),
-    )
-}
-
-pub(crate) fn file_patch_within(
-    path: &str,
-    comparison: &Comparison,
-    file: &str,
-    context: PatchContext,
-    deadline: Deadline,
-) -> Result<FilePatch, RepositoryError> {
-    let root = root(path, deadline)?;
-    let ends = ends(&root, comparison, deadline)?;
-    if file.is_empty() {
-        return Err(unchanged_path(comparison));
-    }
-    let (base, target) = match ends {
-        Ends::Trees { base, target } => (base, target),
-        Ends::Worktree { base, root } => {
-            return status::worktree_file_patch(&root, &base.oid, file, context, deadline)?
-                .ok_or_else(|| unchanged_path(comparison));
-        }
-    };
-    let args = |format| {
-        [
-            "--literal-pathspecs",
-            "diff-tree",
-            "--no-commit-id",
-            "-r",
-            "-z",
-            format,
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            diff_from(&base, &target),
-            &target.oid,
-            "--",
-            file,
-        ]
-    };
-    let numstat = git::read(&root, &args("--numstat"), deadline)?;
-    let (added, deleted) = numstat
-        .split(|byte| *byte == 0)
-        .find_map(|record| {
-            let mut fields = record.splitn(3, |byte| *byte == b'\t');
-            match (fields.next(), fields.next(), fields.next()) {
-                (Some(added), Some(deleted), Some(changed)) if changed == file.as_bytes() => {
-                    Some((added, deleted))
-                }
-                _ => None,
-            }
-        })
-        .ok_or_else(|| {
-            if file.contains(char::REPLACEMENT_CHARACTER) {
-                non_utf8_path()
-            } else {
-                unchanged_path(comparison)
-            }
-        })?;
-    if added == b"-" && deleted == b"-" {
-        return Ok(FilePatch::Binary);
-    }
-    Ok(
-        match git::read_capped(&root, &args(context.patch_format()), PATCH_LIMIT, deadline)? {
-            git::Capped::Within(patch) => text_patch(&patch),
-            git::Capped::Over(bytes) => FilePatch::TooLarge { bytes },
-        },
-    )
-}
-
-pub(crate) fn text_patch(patch: &[u8]) -> FilePatch {
-    FilePatch::Text {
-        lossy: std::str::from_utf8(patch).is_err(),
-        patch: git::text(patch),
-    }
-}
-
-/// Counts each commit's changed lines against the same base as its detail.
-/// Commits Git cannot read are left out instead of failing the whole batch.
-pub fn line_stats(path: &str, oids: &[String]) -> Result<Vec<LineStats>, RepositoryError> {
-    line_stats_within(path, oids, Deadline::of(LocalRead::LineStats))
-}
-
-pub(crate) fn line_stats_within(
-    path: &str,
-    oids: &[String],
-    deadline: Deadline,
-) -> Result<Vec<LineStats>, RepositoryError> {
-    if oids.len() > LINE_STATS_LIMIT {
-        return Err(RepositoryError::new(
-            ErrorKind::InvalidOid,
-            format!("Request line counts for at most {LINE_STATS_LIMIT} commits at once."),
-        ));
-    }
-    for oid in oids {
-        Oid::try_from(oid.clone())?;
-    }
-    let root = root(path, deadline)?;
-    let output = git::read_with_input(
-        &root,
-        &[
-            "diff-tree",
-            "--stdin",
-            "--always",
-            "-r",
-            "-z",
-            "--numstat",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--root",
-            "--diff-merges=first-parent",
-        ],
-        oids.iter()
-            .flat_map(|oid| format!("{oid}\n").into_bytes())
-            .collect(),
-        deadline,
-    )?;
-    let lines = |count: &[u8]| match count {
-        b"-" => Ok(0),
-        count => std::str::from_utf8(count)
-            .ok()
-            .and_then(|count| count.parse::<u64>().ok())
-            .ok_or_else(git::malformed),
-    };
-    let mut counts: HashMap<&[u8], (u64, u64)> = HashMap::new();
-    let mut current = None;
-    for field in output
-        .split(|byte| *byte == 0)
-        .filter(|field| !field.is_empty())
-    {
-        let mut columns = field.splitn(3, |byte| *byte == b'\t');
-        match (columns.next(), columns.next(), columns.next()) {
-            (Some(oid), None, None) => {
-                counts.entry(oid).or_default();
-                current = Some(oid);
-            }
-            (Some(added), Some(deleted), Some(_)) => {
-                let total = current
-                    .and_then(|oid| counts.get_mut(oid))
-                    .ok_or_else(git::malformed)?;
-                total.0 += lines(added)?;
-                total.1 += lines(deleted)?;
-            }
-            _ => return Err(git::malformed()),
-        }
-    }
-    Ok(oids
-        .iter()
-        .filter_map(|oid| {
-            let &(added, deleted) = counts.get(oid.as_bytes())?;
-            Some(LineStats {
-                oid: oid.clone(),
-                added,
-                deleted,
-            })
-        })
-        .collect())
-}
-
-pub(crate) fn unchanged_path(comparison: &Comparison) -> RepositoryError {
-    RepositoryError::new(
-        ErrorKind::UnchangedPath,
-        if matches!(comparison.base, Base::FirstParent {}) {
-            "This file did not change in the selected commit. Choose one of its changed paths."
-        } else {
-            "This file is the same at both ends of the comparison. Choose one of its changed paths."
-        },
-    )
-}
-
-pub(crate) fn non_utf8_path() -> RepositoryError {
-    RepositoryError::new(
-        ErrorKind::UnsupportedPath,
-        "L1 Git cannot open diffs for file names that are not valid UTF-8.",
-    )
 }
