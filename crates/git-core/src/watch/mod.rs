@@ -146,6 +146,19 @@ impl Drop for Watch {
     }
 }
 
+/// An argument for Git in a test, without the `\\?\` prefix that
+/// `canonicalize` gives a path on Windows. Git runs in such a folder, as
+/// L1 Git does with `-C`, but cannot make a worktree or a clone at one.
+#[cfg(test)]
+fn for_git(arg: &str) -> String {
+    match arg.strip_prefix(r"\\?\") {
+        Some(rest) => rest
+            .strip_prefix(r"UNC\")
+            .map_or_else(|| rest.to_owned(), |share| format!(r"\\{share}")),
+        None => arg.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +243,14 @@ mod tests {
         let watch = Watch::start(coordinator, Box::new(|_| {}), |_| Err("no watcher".into()));
         watch.set(vec![temp.path().to_str().unwrap().to_owned()]);
         watch.stop();
+    }
+
+    #[test]
+    fn git_gets_paths_without_the_verbatim_prefix() {
+        assert_eq!(for_git(r"\\?\C:\Temp\linked"), r"C:\Temp\linked");
+        assert_eq!(for_git(r"\\?\UNC\host\share\r"), r"\\host\share\r");
+        assert_eq!(for_git("/tmp/linked"), "/tmp/linked");
+        assert_eq!(for_git("--quiet"), "--quiet");
     }
 
     #[test]

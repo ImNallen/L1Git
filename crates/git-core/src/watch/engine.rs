@@ -848,7 +848,12 @@ mod tests {
                 command.env_remove(key);
             }
         }
-        let output = command.arg("-C").arg(root).args(args).output().unwrap();
+        let output = command
+            .arg("-C")
+            .arg(root)
+            .args(args.iter().map(|arg| crate::watch::for_git(arg)))
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "git {args:?}: {}",
