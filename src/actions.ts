@@ -8,6 +8,7 @@ import type {
   RepositoryRoot,
   Stash,
 } from "./domain/repository";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Selection } from "./domain/selection";
 import type { PartAction } from "./domain/operations";
 import type { BranchVisibility, VisibilityRule } from "./domain/visibility";
@@ -781,6 +782,16 @@ type Key = Pick<
   "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey"
 >;
 
+/** ⌘ alone on macOS, Ctrl alone elsewhere. */
+export function primaryModifier(
+  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey">,
+  mac: boolean,
+): boolean {
+  return mac
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+}
+
 export function matchesShortcut(
   shortcut: Shortcut,
   event: Key,
@@ -792,7 +803,7 @@ export function matchesShortcut(
   if (shortcut.modifier === "none")
     return !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
   return (
-    (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+    primaryModifier(event, mac) &&
     event.shiftKey === (shortcut.shift === true) &&
     !event.altKey
   );
@@ -838,6 +849,23 @@ export function typingIn(
     target.isContentEditable === true ||
     target.tagName === "TEXTAREA" ||
     (target.tagName === "INPUT" && TEXT_INPUTS.has(target.type ?? "text"))
+  );
+}
+
+/** A key with no ⌘, Ctrl or Alt, pressed inside the element handling it and
+ * outside a text field, that no other handler has taken. */
+export function plainKeyInside(
+  event: ReactKeyboardEvent<HTMLElement>,
+): boolean {
+  const target = event.nativeEvent.composedPath()[0];
+  return (
+    !event.defaultPrevented &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    target instanceof HTMLElement &&
+    event.currentTarget.contains(event.target as Node) &&
+    !typingIn(target)
   );
 }
 

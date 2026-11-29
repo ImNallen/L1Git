@@ -85,6 +85,7 @@ import {
   useNowSeconds,
 } from "./HistoryCells";
 import { MoreRefs, RefBadge } from "./RefBadges";
+import { primaryModifier } from "../actions";
 
 const OVERSCAN = 10;
 const HIGHLIGHT_DELAY = 400;
@@ -269,9 +270,7 @@ export function History({
   function clickRow(event: MouseEvent, row: HistoryRow) {
     const clicked = rowSelection(row);
     const anchor = compare?.anchor ?? selection;
-    const modifier = mac
-      ? event.metaKey && !event.ctrlKey
-      : event.ctrlKey && !event.metaKey;
+    const modifier = primaryModifier(event, mac);
     const next =
       anchor !== null && modifier
         ? compareRows(snapshot.commits, snapshot.root, anchor, clicked)
