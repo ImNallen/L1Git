@@ -83,7 +83,7 @@ import {
   undoNote,
   useConflictSummaries,
 } from "./OperationInspector";
-import { RefBadge } from "./History";
+import { RefBadge } from "./RefBadges";
 import { shortOid } from "../domain/shortOid";
 
 type Props = {
