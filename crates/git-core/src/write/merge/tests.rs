@@ -1,6 +1,9 @@
 use super::*;
-use crate::{ConflictFile, Expect, Limits, Request, Response, worktree_status};
-use std::process::Command;
+use crate::{
+    BranchRef, ConflictFile, ErrorKind, Expect, Limits, Request, Response, worktree_status,
+    write::Operation,
+};
+use std::{path::PathBuf, process::Command};
 use tempfile::TempDir;
 
 struct Fixture {
