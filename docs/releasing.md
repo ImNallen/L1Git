@@ -75,6 +75,21 @@ The release-only config enables `bundle.createUpdaterArtifacts` and supplies `pl
 
 For macOS publication, the temporary config sets `bundle.macOS.signingIdentity` to `null`, removing the checked-in ad hoc identity. Tauri imports the certificate and infers its signing identity. The workflow requires a Developer ID signature for the supplied team, validates the notarization staple on the app, submits the DMG for notarization, and staples and validates the DMG. Failure blocks publication. Development versions and signing settings stay unchanged.
 
+## Configure browser sign-in
+
+Published builds offer **Sign in with a browser** when the repository variable `L1GIT_GITHUB_CLIENT_ID` holds the client ID of a GitHub OAuth app that allows device flow. Without it, they offer only the [GitHub CLI](https://cli.github.com) sign-in.
+
+1. Create an OAuth app under **Settings**, **Developer settings**, **OAuth Apps**, **New OAuth App**, on the account or organization that should own it. GitHub requires an authorization callback URL, but device flow never uses it, so the repository page will do.
+2. In the app's settings, select **Enable Device Flow**. Without it, GitHub refuses every browser sign-in.
+3. Copy the app's client ID. Device flow sends no client secret, so do not generate one.
+4. In this repository, open **Settings**, **Secrets and variables**, **Actions**, **Variables**, and add a repository variable named `L1GIT_GITHUB_CLIENT_ID` with that client ID.
+
+Use an OAuth app rather than a GitHub App. L1 Git asks for the `repo` scope when the sign-in starts, and reads what the token can reach from the `X-OAuth-Scopes` header GitHub returns with the account. A GitHub App ignores that scope. Its `ghu_` user token carries no OAuth scopes, so L1 Git would record it as reaching only the repositories the token allows, and it reaches only repositories where the app is installed. GitHub also expires such a token after 8 hours unless the app opts out. L1 Git keeps no refresh token, so it would forget the connection when the token expires, and you would sign in again.
+
+The client ID is public. It ships inside every published binary, as OAuth intends for apps that cannot keep a secret, so it is a variable rather than a secret. The build job compiles it in at the **Compile without signing credentials** step, which still holds no secrets. Tauri CLI 2.12.2's `tauri bundle` does not run Cargo, but the variable is set for the whole build job so that no step that runs Cargo can build without it. Changing the variable changes only builds made afterwards. A rerun that restores a successful build keeps that build's sign-in.
+
+Pull request dry runs never receive the client ID, so their bundles offer only the GitHub CLI sign-in, whether the pull request comes from this repository or a fork. A publication without the variable still ships, and its plan job logs a warning and adds a line to the run summary.
+
 ## Validate release changes in a pull request
 
 Changes to the release workflow, CI, scripts, package inputs, Tauri sources, or this guide run packaging for all three platforms. PR jobs have read permissions, skip every repository-secret step, and never publish. macOS packages use ad hoc signing. The plan job generates a disposable updater key with the pinned Tauri CLI. Its `dry-run-signing` artifact is intentionally public test material, shared by all builds, sign jobs, and the verifier. Sign jobs replace the builds' placeholder signatures with this key, so PRs run the same signing path as publication. It is never trusted for publication and is retained only to recover this run. A full rerun restores that key instead of generating a different one.
