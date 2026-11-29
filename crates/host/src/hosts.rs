@@ -24,7 +24,8 @@ pub struct Hosts {
     fixture: bool,
     github: Arc<Host>,
     enterprise: Mutex<Vec<Enterprise>>,
-    /// Held while the list changes, so two changes never save over each other.
+    /// Held while the list changes, so two changes in this process never save
+    /// over each other. `enterprise.lock` does the same across processes.
     changing: Mutex<()>,
 }
 
@@ -92,16 +93,8 @@ impl Hosts {
             },
             &shared,
         ));
-        let enterprise = load(&dir.join("enterprise.json"))
+        let enterprise = load(&dir, fixture)
             .into_iter()
-            .filter_map(|entry| {
-                let url = EnterpriseUrl::parse(&entry.url, fixture).ok()?;
-                let client_id = match entry.client_id {
-                    Some(id) => Some(ClientId::parse(&id).ok()?),
-                    None => None,
-                };
-                Some((url, client_id))
-            })
             .map(|(url, client_id)| Enterprise {
                 host: Arc::new(open(&dir, &url, client_id.clone(), &shared)),
                 url,
@@ -167,8 +160,50 @@ impl Hosts {
             })
     }
 
+    /// Another copy of L1 Git may share this folder, so a change takes
+    /// `enterprise.lock` and starts from the list on disk, keeping the other
+    /// copy's servers rather than saving over them.
+    fn change(&self) -> Result<(MutexGuard<'_, ()>, fs::File), Failure> {
+        let changing = lock(&self.changing);
+        let held = (|| {
+            fs::create_dir_all(&self.dir)?;
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(self.dir.join("enterprise.lock"))?;
+            file.lock()?;
+            Ok::<_, io::Error>(file)
+        })()
+        .map_err(|_| unsaved())?;
+        let mut list = self.list();
+        let next: Vec<Enterprise> = load(&self.dir, self.fixture)
+            .into_iter()
+            .map(|(url, client_id)| {
+                list.iter()
+                    .find(|entry| entry.url.name() == url.name())
+                    .cloned()
+                    .unwrap_or_else(|| Enterprise {
+                        host: Arc::new(open(&self.dir, &url, client_id.clone(), &self.shared)),
+                        url,
+                        client_id,
+                    })
+            })
+            .collect();
+        let names = |list: &[Enterprise]| {
+            list.iter()
+                .map(|entry| entry.url.name())
+                .collect::<Vec<_>>()
+        };
+        if names(&next) != names(&list) {
+            *list = next;
+            self.shared.revision.bump();
+        }
+        Ok((changing, held))
+    }
+
     pub(crate) fn add(&self, url: &str, client_id: Option<&str>) -> Result<(), Failure> {
-        let _changing = lock(&self.changing);
+        let _changing = self.change()?;
         let invalid = |message: String| Failure::new(ErrorKind::InvalidHost, message);
         let url = EnterpriseUrl::parse(url, self.fixture).map_err(invalid)?;
         let name = url.name();
@@ -194,13 +229,13 @@ impl Hosts {
     /// Signs out first, so a token is never left behind for a host that is
     /// gone. Its folder goes last, and a folder that stays is harmless.
     pub(crate) fn remove(&self, name: &HostName) -> Result<(), Failure> {
-        let _changing = lock(&self.changing);
         if *name == HostName::github_com() {
             return Err(Failure::new(
                 ErrorKind::InvalidHost,
                 "github.com is always in Hosts. Disconnect it instead.",
             ));
         }
+        let _changing = self.change()?;
         let mut next = self.list().clone();
         let Some(index) = next.iter().position(|entry| entry.url.name() == *name) else {
             return Ok(());
@@ -224,13 +259,15 @@ impl Hosts {
                 })
                 .collect(),
         };
-        write(&self.dir.join("enterprise.json"), &file).map_err(|_| {
-            Failure::new(
-                ErrorKind::Storage,
-                "L1 Git could not save its list of hosts. Check that its configuration folder is writable, then try again.",
-            )
-        })
+        write(&self.dir.join("enterprise.json"), &file).map_err(|_| unsaved())
     }
+}
+
+fn unsaved() -> Failure {
+    Failure::new(
+        ErrorKind::Storage,
+        "L1 Git could not save its list of hosts. Check that its configuration folder is writable, then try again.",
+    )
 }
 
 fn lock(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
@@ -259,13 +296,23 @@ fn open(dir: &Path, url: &EnterpriseUrl, client_id: Option<ClientId>, shared: &S
 
 /// An unreadable list starts empty. The servers' folders and keychain items
 /// stay, so adding a server again picks its sign-in back up.
-fn load(path: &Path) -> Vec<Entry> {
-    fs::read(path)
+fn load(dir: &Path, fixture: bool) -> Vec<(EnterpriseUrl, Option<ClientId>)> {
+    fs::read(dir.join("enterprise.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<File>(&bytes).ok())
         .filter(|file| file.version == VERSION)
         .map(|file| file.hosts)
         .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| {
+            let url = EnterpriseUrl::parse(&entry.url, fixture).ok()?;
+            let client_id = match entry.client_id {
+                Some(id) => Some(ClientId::parse(&id).ok()?),
+                None => None,
+            };
+            Some((url, client_id))
+        })
+        .collect()
 }
 
 fn write(path: &Path, file: &File) -> io::Result<()> {

@@ -605,6 +605,32 @@ fn a_server_never_signed_in_is_removed_when_the_keychain_cannot_open() {
     assert_eq!(fixture.hosts.status().hosts.len(), 1);
 }
 
+#[test]
+fn two_copies_sharing_a_folder_keep_each_others_servers() {
+    let fixture = Fixture::new();
+    let other = fixture.restart();
+    let names = |hosts: &Hosts| -> Vec<String> {
+        hosts
+            .status()
+            .hosts
+            .into_iter()
+            .map(|host| host.host)
+            .collect()
+    };
+    fixture.hosts.add("http://127.0.0.1:1/", None).unwrap();
+    other.add("http://localhost:1/", None).unwrap();
+    assert_eq!(names(&other), ["github.com", "127.0.0.1", "localhost"]);
+    assert_eq!(
+        names(&fixture.restart()),
+        ["github.com", "127.0.0.1", "localhost"],
+        "neither copy saved over the other's server"
+    );
+    let localhost = HostName::try_from("localhost".to_owned()).unwrap();
+    fixture.hosts.remove(&localhost).unwrap();
+    assert_eq!(names(&fixture.hosts), ["github.com", "127.0.0.1"]);
+    assert_eq!(names(&fixture.restart()), ["github.com", "127.0.0.1"]);
+}
+
 /// An install from before GitHub Enterprise Server: github.com's `host.json`
 /// at version 1 and its keychain item under `https://api.github.com/`.
 #[test]
