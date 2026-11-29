@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { WorktreeWrites } from "../components/CommitInspector";
+import type { WorktreeWrites } from "../components/WorktreeInspector";
 import type { Compare } from "../domain/comparison";
 import { discardChoice, writeFor } from "../domain/operations";
 import type { FileWrite, Write } from "../domain/operations";

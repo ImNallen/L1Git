@@ -1,4 +1,4 @@
-import { paletteItems } from "../actions";
+import { paletteItems } from "../palette";
 import type { AppearanceState } from "../appearance";
 import { AppearanceSettings } from "../components/AppearanceSettings";
 import { AddRepositoryPalette } from "../components/AddRepositoryPalette";

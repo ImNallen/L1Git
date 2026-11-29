@@ -1,4 +1,9 @@
+use super::classify::{conflict_regions, converts};
 use super::*;
+use crate::{
+    ConflictSide, ConflictSummary, Head, WholeFileConflict, WholeFileDisk, WholeFileShape,
+    WholeFileSide,
+};
 use std::path::Path;
 
 #[test]

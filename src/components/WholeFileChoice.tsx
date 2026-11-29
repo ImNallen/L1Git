@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { FileDiff, Virtualizer } from "@pierre/diffs/react";
 import { FileText, Trash2, TriangleAlert } from "lucide-react";
-import { typingIn } from "../actions";
+import { plainKeyInside } from "../actions";
 import { pierreThemeOptions } from "../themes/diffTheme";
 import type { Appearance } from "../themes/palette";
 import { wholeChoice } from "../domain/wholeFile";
@@ -90,18 +90,7 @@ export function WholeFileChoice({
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const card = choice.cards.find(({ key }) => key === event.key);
-    const target = event.nativeEvent.composedPath()[0];
-    if (
-      !card ||
-      event.defaultPrevented ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      !(target instanceof HTMLElement) ||
-      !event.currentTarget.contains(event.target as Node) ||
-      typingIn(target)
-    )
-      return;
+    if (!card || !plainKeyInside(event)) return;
     event.preventDefault();
     void choose(card);
   };

@@ -8,13 +8,11 @@ import {
   useRef,
   useState,
 } from "react";
-import type { CSSProperties, MouseEvent, ReactNode, Ref } from "react";
+import type { CSSProperties, MouseEvent, Ref } from "react";
 import { createPortal, flushSync } from "react-dom";
 import {
   Check,
   Cherry,
-  CircleCheck,
-  Cloud,
   FolderGit2,
   GitBranch,
   GitBranchPlus,
@@ -25,14 +23,12 @@ import {
   RotateCcw,
   Tag,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import { mac } from "../repositories";
 import { compareRows, comparedRowId } from "../domain/comparison";
 import { replayEntry } from "../domain/merge";
 import type { Compare } from "../domain/comparison";
-import type { GraphRow, RowId } from "../domain/graph";
+import type { RowId } from "../domain/graph";
 import { highlightBranch } from "../domain/highlight";
-import type { RowHighlight } from "../domain/highlight";
 import type { HistoryPaging } from "../domain/historyPaging";
 import {
   historyAction,
@@ -42,7 +38,6 @@ import {
 } from "../domain/navigation";
 import type { HistoryAction, Trail } from "../domain/navigation";
 import { refLabels } from "../domain/refs";
-import type { RefLabel } from "../domain/refs";
 import {
   matchPositions,
   matchCommits,
@@ -50,26 +45,15 @@ import {
   stepMatch,
 } from "../domain/search";
 import { historyPlace, rowSelection, selectedRowId } from "../domain/selection";
-import { changeSummary } from "../domain/worktree";
-import type { HistoryRow, WorktreeRow } from "../domain/worktree";
+import type { HistoryRow } from "../domain/worktree";
 import {
   SHORT_OID_MIN_LENGTH,
   shortOid,
   uniqueShortOids,
 } from "../domain/shortOid";
-import { shortRelativeTime } from "../domain/time";
 import { branchVisibility } from "../domain/visibility";
-import type {
-  Commit,
-  LineStats,
-  Oid,
-  RepositoryRoot,
-} from "../domain/repository";
-import {
-  columnLayout,
-  formatChangeCount,
-  historyColumns,
-} from "../historyColumns";
+import type { Commit, Oid, RepositoryRoot } from "../domain/repository";
+import { columnLayout, historyColumns } from "../historyColumns";
 import type { ColumnId } from "../historyColumns";
 import type { UserSelection } from "../shell/navigation";
 import type {
@@ -83,25 +67,28 @@ import { ContextMenu } from "./ContextMenu";
 import { HistorySearch } from "./HistorySearch";
 import { MotionBoundary } from "./MotionBoundary";
 import { useHistoryMotion } from "./historyMotion";
+import {
+  CommitNode,
+  GraphCell,
+  NO_EDGES,
+  ROW_HEIGHT,
+  WORKTREE_DASH,
+  WorktreeNode,
+  color,
+} from "./HistoryGraph";
+import type { Ring } from "./HistoryGraph";
+import {
+  HistoryEnd,
+  WorktreeDescription,
+  cells,
+  commitCount,
+  useNowSeconds,
+} from "./HistoryCells";
+import { MoreRefs, RefBadge } from "./RefBadges";
+import { primaryModifier } from "../actions";
 
-const ROW_HEIGHT = Math.round((838 / 22) * 64) / 64;
-const ROW_CENTER = ROW_HEIGHT / 2;
 const OVERSCAN = 10;
 const HIGHLIGHT_DELAY = 400;
-const color = (lane: number) => `var(--graph-lane-${(lane % 6) + 1})`;
-const x = (lane: number) => 24 + lane * 24;
-// Rows are separate SVGs at fractional offsets, so lane ends overlap the row edge to avoid antialiased seams.
-const SEAM = 0.5;
-const ROW_BOTTOM = ROW_HEIGHT + SEAM;
-const continuation = (from: number, to: number) =>
-  `M ${x(from)} ${-SEAM} V 0 C ${x(from)} ${ROW_CENTER}, ${x(to)} ${ROW_CENTER}, ${x(to)} ${ROW_HEIGHT} V ${ROW_BOTTOM}`;
-const QUARTER_CIRCLE = 0.5523;
-// A cubic, not an arc: history motion interpolates every number in a path, and arc flags are discrete.
-const parent = (from: number, to: number) => {
-  const turn = Math.sign(to - from) * ROW_CENTER;
-  const handle = QUARTER_CIRCLE * ROW_CENTER;
-  return `M ${x(from)} ${ROW_CENTER} H ${x(to) - turn} C ${x(to) - turn + Math.sign(turn) * handle} ${ROW_CENTER}, ${x(to)} ${ROW_HEIGHT - handle}, ${x(to)} ${ROW_HEIGHT} V ${ROW_BOTTOM}`;
-};
 const NO_COMMITS: readonly Commit[] = [];
 /** Older commits load once the viewport comes this close to the last row. */
 const PAGE_AHEAD = 30 * ROW_HEIGHT;
@@ -111,403 +98,6 @@ const viewportOf = (scroller: HTMLElement) => ({
 });
 const indexOfRow = (rows: readonly { id: RowId }[], id: RowId | null) =>
   rows.findIndex((row) => row.id === id);
-const WORKTREE_DASH = "2 3";
-const NO_EDGES: RowHighlight = {
-  incoming: false,
-  parents: [],
-  continuations: [],
-};
-
-function GraphCell({
-  row,
-  width,
-  known,
-  lit,
-  parentDash,
-  children,
-}: {
-  row: GraphRow;
-  width: number;
-  known: ReadonlySet<Oid>;
-  lit: RowHighlight | undefined;
-  parentDash?: string;
-  children: ReactNode;
-}) {
-  const dim = (on: boolean | undefined) => (lit && !on ? "dim" : undefined);
-  return (
-    <svg
-      className="graph-cell"
-      width={width}
-      height={ROW_HEIGHT}
-      aria-hidden="true"
-    >
-      {row.continuations.map((edge, index) => (
-        <path
-          key={`continue-${edge.from}`}
-          data-graph-key={`continue:${edge.oid}`}
-          data-graph-lane={edge.from}
-          className={dim(lit?.continuations[index])}
-          d={continuation(edge.from, edge.to)}
-          color={color(edge.from)}
-          stroke="currentColor"
-        />
-      ))}
-      {row.incoming && (
-        <path
-          data-graph-key="incoming"
-          data-graph-lane={row.lane}
-          className={dim(lit?.incoming)}
-          d={`M ${x(row.lane)} ${-SEAM} V ${ROW_CENTER}`}
-          color={color(row.lane)}
-          stroke="currentColor"
-        />
-      )}
-      {row.parents.map((edge, index) => (
-        <path
-          key={edge.oid}
-          data-graph-key={`parent:${edge.oid}`}
-          data-graph-lane={edge.to}
-          className={dim(lit?.parents[index])}
-          d={parent(edge.from, edge.to)}
-          color={color(edge.to)}
-          stroke="currentColor"
-          strokeDasharray={
-            parentDash ?? (known.has(edge.oid) ? undefined : "3 3")
-          }
-        />
-      ))}
-      {children}
-    </svg>
-  );
-}
-
-type Ring = "selected" | "compared" | null;
-
-function RowRing({
-  lane,
-  radius,
-  ring,
-}: {
-  lane: number;
-  radius: number;
-  ring: Ring;
-}) {
-  if (ring === null) return null;
-  return (
-    <circle
-      data-graph-key="ring"
-      className="graph-selection-ring"
-      cx={x(lane)}
-      cy={ROW_CENTER}
-      r={radius + 4}
-      fill="none"
-      stroke={color(lane)}
-      strokeWidth={2}
-      strokeDasharray={ring === "compared" ? "3 2" : undefined}
-    />
-  );
-}
-
-function WorktreeNode({ lane, ring }: { lane: number; ring: Ring }) {
-  return (
-    <g className="graph-node">
-      <RowRing lane={lane} radius={5} ring={ring} />
-      <circle
-        data-graph-key="node"
-        cx={x(lane)}
-        cy={ROW_CENTER}
-        r={5}
-        fill="var(--canvas)"
-        stroke={color(lane)}
-        strokeWidth={2}
-        strokeDasharray={WORKTREE_DASH}
-      />
-    </g>
-  );
-}
-
-function CommitNode({
-  commit,
-  lane,
-  ring,
-}: {
-  commit: Commit;
-  lane: number;
-  ring: Ring;
-}) {
-  const merge = commit.parents.length > 1;
-  const radius = merge ? 4 : 3;
-  return (
-    <g className="graph-node">
-      <title>{`${commit.author} <${commit.email}>`}</title>
-      <RowRing lane={lane} radius={radius} ring={ring} />
-      <circle
-        data-graph-key="node"
-        cx={x(lane)}
-        cy={ROW_CENTER}
-        r={radius}
-        fill="var(--canvas)"
-        stroke={color(lane)}
-        strokeWidth={merge ? 2 : 1.5}
-      />
-    </g>
-  );
-}
-
-function WorktreeDescription({ row }: { row: WorktreeRow }) {
-  const summary =
-    row.changes.kind === "error"
-      ? "Could not read the changes"
-      : changeSummary(row.changes.status.entries);
-  return (
-    <button
-      className="commit-cell"
-      tabIndex={-1}
-      aria-label={`Uncommitted changes in ${row.worktree.name}, ${summary}`}
-    >
-      <span className="commit-subject worktree-subject">
-        Uncommitted changes
-      </span>
-      <span className="worktree-summary" title={summary}>
-        {summary}
-      </span>
-    </button>
-  );
-}
-
-function ChangesCell({ stats }: { stats: LineStats | undefined }) {
-  if (!stats) return <td role="gridcell" className="changes-cell" />;
-  const { added, deleted } = stats;
-  const lines = (count: number) =>
-    `${count.toLocaleString()} line${count === 1 ? "" : "s"}`;
-  const label = `${lines(added)} added, ${lines(deleted)} deleted`;
-  return (
-    <td
-      role="gridcell"
-      className="changes-cell"
-      aria-label={label}
-      title={label}
-    >
-      <span className="change-stat added">+{formatChangeCount(added)}</span>
-      <span className={`change-stat deleted${deleted === 0 ? " zero" : ""}`}>
-        {"\u2212"}
-        {formatChangeCount(deleted)}
-      </span>
-    </td>
-  );
-}
-
-function TextCell({
-  className,
-  title,
-  children,
-}: {
-  className?: string;
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <td
-      role="gridcell"
-      className={className ? `text-cell ${className}` : "text-cell"}
-      title={title}
-    >
-      <span>{children}</span>
-    </td>
-  );
-}
-
-type CellContext = {
-  stats: LineStats | undefined;
-  shortOid: string;
-  now: number;
-};
-
-const cells: Record<
-  ColumnId,
-  (commit: Commit, context: CellContext) => ReactNode
-> = {
-  author: (commit) => (
-    <TextCell
-      className="author-cell"
-      title={`${commit.author} <${commit.email}>`}
-    >
-      {commit.author}
-    </TextCell>
-  ),
-  date: (commit, { now }) => (
-    <TextCell
-      className="date-cell"
-      title={new Date(commit.timestamp * 1000).toLocaleString()}
-    >
-      {shortRelativeTime(commit.timestamp, now)}
-    </TextCell>
-  ),
-  sha: (commit, { shortOid }) => (
-    <TextCell className="sha-cell" title={commit.oid}>
-      {shortOid}
-    </TextCell>
-  ),
-  changes: (_, { stats }) => <ChangesCell stats={stats} />,
-};
-
-function useNowSeconds(ticking: boolean): number {
-  const [now, setNow] = useState(() => Date.now() / 1000);
-  useEffect(() => {
-    if (!ticking) return;
-    const tick = () => setNow(Date.now() / 1000);
-    tick();
-    const timer = window.setInterval(tick, 60_000);
-    return () => window.clearInterval(timer);
-  }, [ticking]);
-  return now;
-}
-
-function labelName(label: RefLabel): string {
-  return label.kind === "head" ? "HEAD" : label.name;
-}
-
-function badge(label: RefLabel): { Icon: LucideIcon; title: string } {
-  switch (label.kind) {
-    case "local":
-      return {
-        Icon: label.head ? CircleCheck : GitBranch,
-        title: label.reference,
-      };
-    case "remote":
-      return { Icon: Cloud, title: label.reference };
-    case "tag":
-      return { Icon: Tag, title: label.reference };
-    case "worktree":
-      return { Icon: FolderGit2, title: `Detached worktree at ${label.root}` };
-    case "head":
-      return { Icon: GitCommitHorizontal, title: "Detached HEAD" };
-    default: {
-      const exhaustive: never = label;
-      return exhaustive;
-    }
-  }
-}
-
-export function RefBadge({
-  label,
-  lane,
-}: {
-  label: RefLabel;
-  lane: number | null;
-}) {
-  const { Icon, title } = badge(label);
-  return (
-    <span
-      className={`ref-badge ${label.kind}${lane === null ? " off-graph" : ""}`}
-      style={
-        lane === null
-          ? undefined
-          : ({
-              color: color(lane),
-              "--badge-lane": color(lane),
-            } as CSSProperties)
-      }
-      title={title}
-    >
-      <Icon size={11} />
-      <span className="ref-name">{labelName(label)}</span>
-      {label.kind === "local" && label.worktree !== null && (
-        <span
-          className="ref-worktree"
-          title={`Checked out in ${label.worktree}`}
-        >
-          <FolderGit2 size={10} />
-        </span>
-      )}
-    </span>
-  );
-}
-
-function MoreRefs({ labels, lane }: { labels: RefLabel[]; lane: number }) {
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  useEffect(() => {
-    if (!anchor) return;
-    const close = () => setAnchor(null);
-    window.addEventListener("scroll", close, { capture: true, once: true });
-    return () => window.removeEventListener("scroll", close, { capture: true });
-  }, [anchor]);
-  const open = (event: { currentTarget: HTMLElement }) =>
-    setAnchor(event.currentTarget.getBoundingClientRect());
-  return (
-    <>
-      <span
-        className="ref-badge more-refs"
-        style={
-          { color: color(lane), "--badge-lane": color(lane) } as CSSProperties
-        }
-        aria-label={`${labels.length} more: ${labels.map(labelName).join(", ")}`}
-        onMouseEnter={open}
-        onMouseLeave={() => setAnchor(null)}
-      >
-        +{labels.length}
-      </span>
-      {anchor &&
-        createPortal(
-          <div
-            className="more-refs-popover"
-            role="tooltip"
-            style={{ top: anchor.bottom + 4, left: anchor.left }}
-          >
-            {labels.map((label, index) => (
-              <RefBadge key={index} label={label} lane={lane} />
-            ))}
-          </div>,
-          document.body,
-        )}
-    </>
-  );
-}
-
-const commitCount = (count: number) =>
-  `${count.toLocaleString()} commit${count === 1 ? "" : "s"}`;
-
-function HistoryEnd({
-  loaded,
-  truncated,
-  paging,
-  onLoadOlder,
-}: {
-  loaded: number;
-  truncated: boolean;
-  paging: HistoryPaging;
-  onLoadOlder: () => void;
-}) {
-  if (paging.kind === "loading")
-    return (
-      <div className="history-end" role="status" aria-busy="true">
-        Loading older commits…
-      </div>
-    );
-  if (paging.kind === "failed")
-    return (
-      <div className="history-end" role="alert" title={paging.problem.message}>
-        Could not load older commits.
-        <button className="button secondary" onClick={onLoadOlder}>
-          Retry
-        </button>
-      </div>
-    );
-  if (truncated)
-    return (
-      <div className="history-end">
-        <button className="button secondary" onClick={onLoadOlder}>
-          Load older commits
-        </button>
-      </div>
-    );
-  if (loaded === 0) return null;
-  return (
-    <div className="history-end" role="status">
-      Beginning of history · {commitCount(loaded)}
-    </div>
-  );
-}
 
 export type HistoryHandle = {
   openSearch: () => void;
@@ -680,9 +270,7 @@ export function History({
   function clickRow(event: MouseEvent, row: HistoryRow) {
     const clicked = rowSelection(row);
     const anchor = compare?.anchor ?? selection;
-    const modifier = mac
-      ? event.metaKey && !event.ctrlKey
-      : event.ctrlKey && !event.metaKey;
+    const modifier = primaryModifier(event, mac);
     const next =
       anchor !== null && modifier
         ? compareRows(snapshot.commits, snapshot.root, anchor, clicked)

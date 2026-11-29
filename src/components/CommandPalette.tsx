@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
-import { filterPalette } from "../actions";
-import type { PaletteItem } from "../actions";
+import { filterPalette } from "../palette";
+import type { PaletteItem } from "../palette";
 
 type Props = {
   items: readonly PaletteItem[];

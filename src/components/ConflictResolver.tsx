@@ -17,7 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
-import { typingIn } from "../actions";
+import { plainKeyInside } from "../actions";
 import { pierreThemeOptions } from "../themes/diffTheme";
 import type { Appearance } from "../themes/palette";
 import { conflictRegions, hasLeftoverMarkers } from "../domain/conflictRegions";
@@ -499,19 +499,7 @@ export function ConflictResolver({
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const command = shortcuts[event.key];
-    const target = event.nativeEvent.composedPath()[0];
-    if (
-      !command ||
-      !choosing ||
-      event.defaultPrevented ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      !(target instanceof HTMLElement) ||
-      !event.currentTarget.contains(event.target as Node) ||
-      typingIn(target)
-    )
-      return;
+    if (!command || !choosing || !plainKeyInside(event)) return;
     event.preventDefault();
     run(command);
   };

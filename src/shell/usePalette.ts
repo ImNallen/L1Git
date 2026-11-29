@@ -13,7 +13,7 @@ import {
   shortcutAction,
   typingIn,
 } from "../actions";
-import type { PaletteItem } from "../actions";
+import type { PaletteItem } from "../palette";
 import type { Oid } from "../domain/repository";
 import { mac } from "../repositories";
 import { defineSlice } from "./actionSlices";
