@@ -147,6 +147,8 @@ input::placeholder {
 }
 .repository-branches {
   padding-bottom: 9px;
+  --tree-guide: color-mix(in srgb, var(--text) 10%, transparent);
+  --tree-guide-active: color-mix(in srgb, var(--text) 30%, transparent);
 }
 .tree-section {
   width: 100%;
@@ -175,21 +177,44 @@ input::placeholder {
   color: var(--workspace-branch-count, var(--text-dim));
   font-size: 10px;
 }
+/* Each tier steps 22px, so a folder's chevron centers under the icon above it. */
+.branch-row,
+.branch-folder-children {
+  --indent: calc(32px + var(--depth, 0) * 22px);
+}
 .branch-row {
   width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
-  /* Each level steps in by one chevron and its gap. */
-  --indent: calc(48px + var(--depth, 0) * 22px);
   /* Branches leave the chevron slot empty so their icons align with folder icons. */
-  padding: 0 10px 0 calc(var(--indent) + 16px);
+  padding: 0 10px 0 calc(var(--indent) + 20px);
   text-align: left;
   border-radius: 5px;
   color: var(--text-secondary);
 }
 .branch-folder {
   padding-left: var(--indent);
+}
+.branch-folder-children {
+  position: relative;
+}
+.branch-folder-children::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 2px;
+  bottom: 2px;
+  left: calc(var(--indent) + 6px);
+  width: 1px;
+  background: var(--tree-guide);
+  pointer-events: none;
+}
+.branch-folder-children:has(
+    > div > .branch-item:hover,
+    > div > .branch-item > .branch-row:is(.selected, :focus-visible)
+  )::before {
+  background: var(--tree-guide-active);
 }
 /* Search forces folders open, so the toggle is inert but should not look dimmed. */
 .branch-folder:disabled {
@@ -466,9 +491,6 @@ input::placeholder {
 }
 .active-repository-refs .tree-section {
   padding-left: 6px;
-}
-.active-repository-refs .branch-row {
-  --indent: calc(12px + var(--depth, 0) * 20px);
 }
 .active-repository-refs .branch-row > .branch-label {
   font-family: inherit;
