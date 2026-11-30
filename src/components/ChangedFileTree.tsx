@@ -70,6 +70,9 @@ type Props = {
 const ROW_HEIGHT = 34;
 /** The stylesheet knows the part by its color. */
 const VIEWED = { text: "✓", color: "var(--viewed)" };
+const VIEWED_NOW = { text: "✓", color: "var(--viewed-now)" };
+/** How long a newly viewed tick draws, so a row drawn again later doesn't replay it. */
+const VIEWED_NOW_MS = 200;
 
 type RowItem = { action: RowAction; paths: string[]; blocked: string | null };
 
@@ -110,7 +113,11 @@ export function ChangedFileTree({
   viewed,
   overTree,
 }: Props) {
-  const decorations = useRef({ comments, viewed });
+  const decorations = useRef<{
+    comments: Props["comments"];
+    viewed: Props["viewed"];
+    fresh: ReadonlySet<string>;
+  }>({ comments, viewed, fresh: new Set() });
   const onSelectFileRef = useRef(onSelectFile);
   useEffect(() => {
     onSelectFileRef.current = onSelectFile;
@@ -141,13 +148,15 @@ export function ChangedFileTree({
         return { text: String(pathsUnder(files, item).length) };
       const path = changedPathAt(files, item.path);
       const label = path === undefined ? undefined : labels?.get(path);
-      const { comments, viewed } = decorations.current;
+      const { comments, viewed, fresh } = decorations.current;
       const count = (path === undefined ? undefined : comments?.get(path)) ?? 0;
       const parts = [
         ...(count > 0
           ? [{ text: count.toLocaleString(), color: "var(--blue)" }]
           : []),
-        ...(path !== undefined && viewed?.has(path) ? [VIEWED] : []),
+        ...(path !== undefined && viewed?.has(path)
+          ? [fresh.has(path) ? VIEWED_NOW : VIEWED]
+          : []),
         ...(label
           ? [{ text: label.text, color: labelColors[label.tone] }]
           : []),
@@ -197,9 +206,18 @@ ${treeStyles}`,
   useEffect(() => {
     const { current: last } = decorations;
     if (last.comments === comments && last.viewed === viewed) return;
-    decorations.current = { comments, viewed };
+    const fresh = new Set(
+      [...(viewed ?? [])].filter((path) => !last.viewed?.has(path)),
+    );
+    decorations.current = { comments, viewed, fresh };
     // Draws the rows again, where they are.
     model.setLabels();
+    if (fresh.size === 0) return;
+    const timer = window.setTimeout(() => {
+      if (decorations.current.fresh === fresh)
+        decorations.current = { ...decorations.current, fresh: new Set() };
+    }, VIEWED_NOW_MS);
+    return () => window.clearTimeout(timer);
   }, [model, comments, viewed]);
   const [height, setHeight] = useState(() => fittedTreeHeight(model, maxRows));
   useEffect(() => {
