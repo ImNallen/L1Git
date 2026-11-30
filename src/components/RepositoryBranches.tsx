@@ -234,7 +234,13 @@ export function RepositoryBranches({
                     (branch) => branch.kind === kind && holds(branch.name),
                   )}
               </button>
-              <Collapse open={open}>{tree(folder, depth + 1)}</Collapse>
+              <Collapse
+                open={open}
+                className="branch-folder-children"
+                style={{ "--depth": depth }}
+              >
+                {tree(folder, depth + 1)}
+              </Collapse>
             </Fragment>
           );
         })}
