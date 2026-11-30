@@ -252,8 +252,7 @@ kbd {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .spin,
-  .toolbar-action[aria-busy="true"] :is(.toolbar-glyph, .toolbar-glyph-arrow) {
+  .spin {
     animation: none;
   }
 }
@@ -522,6 +521,14 @@ kbd {
   70%,
   100% {
     transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toolbar-action[aria-busy="true"] .toolbar-glyph.fetch,
+  .toolbar-action[aria-busy="true"]
+    .toolbar-glyph:is(.pull, .push)
+    .toolbar-glyph-arrow {
+    animation: none;
   }
 }
 
