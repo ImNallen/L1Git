@@ -249,9 +249,6 @@ input::placeholder {
   background: var(--nav-selected-bg);
   color: var(--nav-selected-text);
 }
-.branch-row.selected > svg {
-  color: var(--nav-selected-text);
-}
 .branch-item {
   position: relative;
 }
@@ -559,8 +556,10 @@ input::placeholder {
 .branch-row.head:not(.selected):hover:not(:disabled) {
   background: var(--workspace-branch-head-background, var(--row-hover));
 }
-.branch-row.head:not(.selected) > svg {
-  color: var(--muted);
+/* Mask mode, so the default dark theme's full-color icons yield to the tint. */
+.repository-tree .branch-item > .branch-row.head > .workspace-icon {
+  background: var(--success);
+  mask: var(--icon) center / contain no-repeat;
 }
 .tree-section {
   font-weight: 500;

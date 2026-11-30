@@ -310,7 +310,7 @@ export function RepositoryBranches({
                 : "Soloed in the graph"
           }
         >
-          <WorkspaceIcon name={checkedOut ? "Check" : "Branch"} />
+          <WorkspaceIcon name="Branch" />
           <span className="branch-label">
             {checkedOut
               ? branch.name
