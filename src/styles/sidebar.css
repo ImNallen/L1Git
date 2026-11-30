@@ -787,7 +787,7 @@ input::placeholder {
   flex-shrink: 0;
 }
 .update-glyph-tile {
-  fill: #fff;
+  fill: var(--workspace-update-glyph, currentColor);
   fill-opacity: 0.07;
   opacity: 0;
   transition: opacity 120ms ease-out;
@@ -797,7 +797,7 @@ input::placeholder {
 }
 .update-glyph-download,
 .update-glyph-install {
-  stroke: #c7c7c7;
+  stroke: var(--workspace-update-glyph, currentColor);
 }
 .update-glyph-download {
   transform-origin: 16px 16px;
@@ -847,7 +847,8 @@ input::placeholder {
   animation: update-glyph-install 1000ms linear infinite;
 }
 .update-glyph-ring-track {
-  stroke: rgb(255 255 255 / 10%);
+  stroke: var(--workspace-update-glyph, currentColor);
+  stroke-opacity: 0.1;
 }
 .update-glyph-ring-fill {
   stroke: var(--workspace-update-progress, var(--focus));
