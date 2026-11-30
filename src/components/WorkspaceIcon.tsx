@@ -9,7 +9,6 @@ type WorkspaceName =
   | "Folder"
   | "Stash"
   | "Tag"
-  | "Check"
   | "Search"
   | "Plus"
   | "Copy";
@@ -23,7 +22,6 @@ const sources = {
   Folder: ["workspace/Folder", 16, 16],
   Stash: ["workspace/Stash", 16, 16],
   Tag: ["workspace/Tag", 16, 16],
-  Check: ["workspace/Check", 16, 16],
   Search: ["workspace/Search", 16, 16],
   Plus: ["workspace/Plus", 16, 16],
   Copy: ["workspace/Copy", 16, 16],
