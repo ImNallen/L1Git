@@ -1,6 +1,5 @@
-import { Check } from "lucide-react";
 import { useCopy } from "./useCopy";
-import { WorkspaceIcon } from "./WorkspaceIcon";
+import { CopyGlyph } from "./CopyGlyph";
 
 /** `what` is copied, such as a branch name. */
 export function CopyButton({ text, what }: { text: string; what: string }) {
@@ -20,11 +19,7 @@ export function CopyButton({ text, what }: { text: string; what: string }) {
         }
         onClick={() => void copyText(text)}
       >
-        {copy === "copied" ? (
-          <Check size={14} />
-        ) : (
-          <WorkspaceIcon name="Copy" />
-        )}
+        <CopyGlyph copied={copy === "copied"} size={14} />
       </button>
       <span className="visually-hidden" role="status">
         {copy === "copied"

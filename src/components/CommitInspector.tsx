@@ -2,15 +2,14 @@ import { useRepositoryMotion } from "./useRepositoryMotion";
 import { MotionBoundary } from "./MotionBoundary";
 import { Collapse } from "./Collapse";
 import { useCopy } from "./useCopy";
+import { CopyGlyph } from "./CopyGlyph";
 import { useInspectorMotion } from "./useInspectorMotion";
-import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import {
   ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
-  Check,
   ChevronDown,
   ChevronRight,
   FolderGit2,
@@ -333,11 +332,7 @@ export function CommitInspector({
               title={copy === "copied" ? "Copied" : `Copy ${target.commit.oid}`}
             >
               <code>{shortOid(target.commit.oid)}</code>
-              {copy === "copied" ? (
-                <Check size={16} />
-              ) : (
-                <WorkspaceIcon name="Copy" />
-              )}
+              <CopyGlyph copied={copy === "copied"} size={16} />
             </button>
             <span className="visually-hidden" role="status">
               {copy === "copied" ? "Commit SHA copied" : ""}

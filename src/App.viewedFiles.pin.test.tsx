@@ -174,6 +174,27 @@ it("marks the current file with its checkbox and with V, and keeps it", async ()
   expect(box().checked).toBe(true);
 });
 
+it("draws the tick in only for a file just marked, not one marked before", async () => {
+  const drawing = () =>
+    [
+      ...(inspector()
+        .querySelector("file-tree-container")
+        ?.shadowRoot?.querySelectorAll("[data-item-type=file]") ?? []),
+    ].flatMap((row) =>
+      row.querySelector("[style*='--viewed-now']")
+        ? [row.getAttribute("data-item-path")]
+        : [],
+    );
+  const app = await openFiles();
+  await app.click(box());
+  expect(drawing()).toEqual(["src/a.ts"]);
+  await app.click(get("button", "Pull requests"));
+  await open(app, 1);
+  await app.click(tab("Files changed"));
+  expect(checked()).toEqual(["src/a.ts"]);
+  expect(drawing()).toEqual([]);
+});
+
 it("says nothing new to a screen reader but the checkbox", async () => {
   const app = await openFiles();
   const said = () =>

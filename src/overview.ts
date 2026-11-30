@@ -52,6 +52,7 @@ export type RepositoryState = {
   roots: readonly RepositoryRoot[];
   overview: RepositoryOverview;
   activity: Activity;
+  job: JobKind | null;
   fetch: FetchStatus;
   outcomes: ReadonlyMap<BranchRef, AdvanceOutcome>;
 };
@@ -157,7 +158,8 @@ type Job = {
   done: Promise<Settled>;
   finish: (settled: Settled) => void;
 };
-type Repository = Omit<RepositoryState, "commonDir" | "roots"> & {
+type JobKind = Request["kind"];
+type Repository = Omit<RepositoryState, "commonDir" | "roots" | "job"> & {
   running: Job | null;
   queue: Job[];
 };
@@ -208,6 +210,7 @@ export function createOverviewStore(deps: OverviewDeps): OverviewStore {
       roots: rootsOf(commonDir),
       overview: repo.overview,
       activity: repo.activity,
+      job: repo.running?.request.kind ?? null,
       fetch: repo.fetch,
       outcomes: repo.outcomes,
     }));

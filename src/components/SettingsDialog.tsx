@@ -5,6 +5,7 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import { settingsSections } from "../actions";
 import type { SettingsSection } from "../actions";
 import { searchSettings } from "../settingsSearch";
+import { animate } from "../motion";
 
 const sectionLabel = (section: SettingsSection) =>
   settingsSections.find((entry) => entry.id === section)?.label;
@@ -26,6 +27,7 @@ export function SettingsDialog({
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const resetIcon = useRef<HTMLSpanElement>(null);
   const [query, setQuery] = useState("");
   const [destination, setDestination] = useState<{ targetId: string } | null>(
     null,
@@ -211,9 +213,21 @@ export function SettingsDialog({
               className="icon-button settings-restore"
               aria-label="Restore defaults"
               disabled={restore.disabled}
-              onClick={restore.run}
+              onClick={() => {
+                if (resetIcon.current)
+                  animate(
+                    resetIcon.current,
+                    [
+                      { transform: "rotate(0)" },
+                      { transform: "rotate(-360deg)" },
+                    ],
+                    450,
+                    { easing: "ease-in-out" },
+                  );
+                restore.run();
+              }}
             >
-              <WorkspaceIcon name="SettingsReset" />
+              <WorkspaceIcon ref={resetIcon} name="SettingsReset" />
             </button>
           )}
           <button

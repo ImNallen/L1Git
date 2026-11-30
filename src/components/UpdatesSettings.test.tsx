@@ -617,6 +617,40 @@ it("announces known-total percent and indeterminate progress from the sidebar", 
   );
 });
 
+it("rings the sidebar button with download progress only when the total is known", async () => {
+  await render(false);
+  const ring = () =>
+    sidebar().querySelector<SVGPathElement>(".update-glyph-ring-fill");
+  await state({ kind: "downloading", candidate, received: 25, total: 100 });
+  expect(Number(ring()?.style.strokeDashoffset)).toBeCloseTo(0.75);
+  await state({ kind: "downloading", candidate, received: 80, total: 100 });
+  expect(Number(ring()?.style.strokeDashoffset)).toBeCloseTo(0.2);
+  await state({ kind: "downloading", candidate, received: 80, total: null });
+  expect(ring()).toBeNull();
+  await state({ kind: "downloaded", candidate, message: null });
+  expect(ring()).toBeNull();
+});
+
+it("marks a failed check on the sidebar button", async () => {
+  await render(false);
+  const mark = () => sidebar().querySelector(".update-failed-dot");
+  await state({ kind: "current" });
+  expect(mark()).toBeNull();
+  await state({ kind: "failed", message: "Server is offline" });
+  expect(mark()).not.toBeNull();
+  await state({ kind: "checking" });
+  expect(mark()).toBeNull();
+});
+
+it("keeps the Settings check button's name while it checks", async () => {
+  await render();
+  transport.invoke.mockResolvedValue(snapshot({ kind: "checking" }));
+  await click("Check for updates");
+  const check = button("Check for updates");
+  expect(check.disabled).toBe(true);
+  expect(check.querySelector(".spin")).not.toBeNull();
+});
+
 it("exposes download, install, preference and transport errors without opening Settings", async () => {
   await render(false);
   for (const kind of ["available", "downloaded"]) {

@@ -239,3 +239,41 @@
     animation: none;
   }
 }
+.copy-glyph {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.copy-glyph > * {
+  grid-area: 1 / 1;
+}
+.copy-glyph > .workspace-icon {
+  transition:
+    opacity 160ms ease-out,
+    transform 160ms ease-out;
+}
+.copy-glyph[data-copied="true"] > .workspace-icon {
+  opacity: 0;
+  transform: scale(0.8);
+  transition-duration: 120ms;
+  transition-timing-function: ease-in;
+}
+.copy-glyph-check path {
+  opacity: 0;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  transition:
+    opacity 120ms ease-in,
+    stroke-dashoffset 0s 120ms;
+}
+.copy-glyph[data-copied="true"] .copy-glyph-check path {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 220ms ease-out 120ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .copy-glyph > .workspace-icon,
+  .copy-glyph[data-copied] .copy-glyph-check path {
+    transition: none;
+  }
+}

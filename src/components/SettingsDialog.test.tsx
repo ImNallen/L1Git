@@ -177,3 +177,38 @@ it("labels every search result with its own section", async () => {
     );
   }
 });
+
+async function renderRestore(disabled: boolean, run: () => void) {
+  await act(async () =>
+    root.render(
+      <SettingsDialog
+        section="general"
+        onSectionChange={() => {}}
+        onClose={() => {}}
+        restore={{ disabled, run }}
+      >
+        <h1>General</h1>
+      </SettingsDialog>,
+    ),
+  );
+  const restore = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Restore defaults"]',
+  );
+  if (!restore) throw new Error("Missing Restore defaults");
+  return restore;
+}
+
+it("restores defaults when there is something to restore", async () => {
+  const run = vi.fn();
+  const restore = await renderRestore(false, run);
+  await act(async () => restore.click());
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("leaves defaults alone while they are already restored", async () => {
+  const run = vi.fn();
+  const restore = await renderRestore(true, run);
+  expect(restore.disabled).toBe(true);
+  await act(async () => restore.click());
+  expect(run).not.toHaveBeenCalled();
+});

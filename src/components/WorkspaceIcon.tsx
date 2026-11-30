@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, Ref } from "react";
 
 type WorkspaceName =
   | "SelectedRepository"
@@ -48,12 +48,12 @@ const sources = {
 } satisfies Record<string, readonly [string, number, number]>;
 
 type WorkspaceIconName = keyof typeof sources;
-type Props = { className?: string } & (
+type Props = { className?: string; ref?: Ref<HTMLSpanElement> } & (
   | { name: WorkspaceName; size?: number }
   | { name: Exclude<WorkspaceIconName, WorkspaceName>; size?: never }
 );
 
-export function WorkspaceIcon({ name, size, className = "" }: Props) {
+export function WorkspaceIcon({ name, size, className = "", ref }: Props) {
   const [source, width, height] = sources[name];
   const style: CSSProperties & { "--icon": string } = {
     width: size ?? width,
@@ -62,6 +62,7 @@ export function WorkspaceIcon({ name, size, className = "" }: Props) {
   };
   return (
     <span
+      ref={ref}
       aria-hidden="true"
       className={`workspace-icon ${className}`}
       style={style}

@@ -469,6 +469,68 @@ kbd {
 .workspace-action-icon.push {
   mask-image: url("/assets/workspace/PushIcon.svg");
 }
+.toolbar-glyph {
+  display: block;
+  flex-shrink: 0;
+}
+.toolbar-action[aria-busy="true"] .toolbar-glyph.fetch {
+  animation: toolbar-fetch 1000ms linear infinite;
+}
+.toolbar-action[aria-busy="true"] .toolbar-glyph.pull .toolbar-glyph-arrow {
+  animation: toolbar-pull 1000ms infinite;
+}
+.toolbar-action[aria-busy="true"] .toolbar-glyph.push .toolbar-glyph-arrow {
+  animation: toolbar-push 1000ms infinite;
+}
+@keyframes toolbar-fetch {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+@keyframes toolbar-pull {
+  0% {
+    transform: translateY(0);
+    animation-timing-function: ease-in;
+  }
+  35% {
+    transform: translateY(10px);
+    animation-timing-function: step-end;
+  }
+  36% {
+    transform: translateY(-10px);
+    animation-timing-function: ease-out;
+  }
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+}
+@keyframes toolbar-push {
+  0% {
+    transform: translateY(0);
+    animation-timing-function: ease-in;
+  }
+  35% {
+    transform: translateY(-10px);
+    animation-timing-function: step-end;
+  }
+  36% {
+    transform: translateY(10px);
+    animation-timing-function: ease-out;
+  }
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toolbar-action[aria-busy="true"] .toolbar-glyph.fetch,
+  .toolbar-action[aria-busy="true"]
+    .toolbar-glyph:is(.pull, .push)
+    .toolbar-glyph-arrow {
+    animation: none;
+  }
+}
 
 .repository-content {
   container-type: inline-size;
@@ -552,6 +614,7 @@ kbd {
   color: var(--workspace-toolbar-active-text, var(--text));
 }
 .toolbar-action .workspace-action-icon,
+.toolbar-action .toolbar-glyph,
 .toolbar-action .workspace-disclosure {
   color: var(--workspace-toolbar-text, var(--text-body));
 }

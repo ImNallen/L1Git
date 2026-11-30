@@ -91,9 +91,32 @@
   width: 14px;
   height: 14px;
   background: var(--trees-fg-muted);
-  mask: url("/assets/inspector/Viewed.svg") center / contain no-repeat;
+  mask: center / contain no-repeat;
+  mask-image:
+    url("/assets/inspector/ViewedBox.svg"),
+    url("/assets/inspector/ViewedTick.svg");
   overflow: hidden;
   text-indent: 14px;
+}
+[data-type="item"] [style*="--viewed-now"] {
+  mask-image:
+    url("/assets/inspector/ViewedBox.svg"),
+    url("/assets/inspector/ViewedTick.svg"), linear-gradient(#000, #000);
+  mask-position: left;
+  mask-size:
+    100% 100%,
+    100% 100%,
+    100% 100%;
+  mask-composite: add, intersect;
+  animation: viewed-wipe 200ms ease-out;
+}
+@keyframes viewed-wipe {
+  from {
+    mask-size:
+      100% 100%,
+      100% 100%,
+      0% 100%;
+  }
 }
 [data-type="item"]:not([aria-selected="true"]):has([style*="--viewed"])
   > [data-item-section="content"] {
@@ -108,5 +131,8 @@
   [data-type="item"],
   [data-item-type="folder"] > [data-item-section="icon"]::before {
     transition: none;
+  }
+  [data-type="item"] [style*="--viewed-now"] {
+    animation: none;
   }
 }

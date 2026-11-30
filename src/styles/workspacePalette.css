@@ -83,6 +83,7 @@
 
 :root:not([data-palette])[data-theme="dark"] .sidebar-updater {
   --workspace-update-tooltip: #e6e6e6;
+  --workspace-update-glyph: #c7c7c7;
   --workspace-update-button-hover: rgb(255 255 255 / 7%);
   --workspace-update-border: rgb(255 255 255 / 12%);
   --workspace-update-surface: rgb(255 255 255 / 5%);
