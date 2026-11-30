@@ -930,6 +930,10 @@ input::placeholder {
 .sidebar-updater > .icon-button {
   position: relative;
 }
+.sidebar-updater
+  > .icon-button:disabled:has(> .update-glyph[data-state="downloading"]) {
+  opacity: 1;
+}
 .sidebar-updater > .icon-button:hover:not(:disabled) {
   background: var(--workspace-update-button-hover, var(--control-hover));
 }
