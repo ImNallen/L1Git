@@ -187,8 +187,8 @@ input::placeholder {
   display: flex;
   align-items: center;
   gap: 8px;
-  /* Branches leave the chevron slot empty so their icons align with folder icons. */
-  padding: 0 10px 0 calc(var(--indent) + 20px);
+  /* A 16px icon centers on the 12px chevron column, under the icon above. */
+  padding: 0 10px 0 calc(var(--indent) - 2px);
   text-align: left;
   border-radius: 5px;
   color: var(--text-secondary);
