@@ -8,6 +8,7 @@ import { useHost } from "./host";
 import { useLaunchSplash } from "./launchSplash";
 import { useHistoryColumns } from "./historyColumns";
 import { useOverview } from "./overview";
+import type { RepositoryState } from "./overview";
 import { macNative } from "./repositories";
 import type { ThemeSettings } from "./themes/catalog";
 import { useUpdates } from "./updates";
@@ -47,6 +48,7 @@ import { useFilesChanged } from "./shell/useFilesChanged";
 import { useFocus, useFocusRecovery } from "./shell/useFocus";
 import { useHistoryPane } from "./shell/useHistoryPane";
 import { useLayout } from "./shell/useLayout";
+import type { ToolbarMenuKind } from "./shell/useLayout";
 import { useMergePanel } from "./shell/useMergePanel";
 import { useResolutionDrafts } from "./shell/useResolutionDrafts";
 import { useNavigation } from "./shell/useNavigation";
@@ -60,6 +62,11 @@ import { useStaging } from "./shell/useStaging";
 import { useWriteLoop } from "./shell/useWriteLoop";
 import { workspaceView } from "./shell/workspaceView";
 import { WorkspacePanes } from "./shell/WorkspacePanes";
+
+const toolbarJobs: Record<
+  NonNullable<RepositoryState["job"]>,
+  ToolbarMenuKind | null
+> = { fetch: "fetch", pull: "pull", push: "push", fastForward: null };
 
 /**
  * The composition root. Every owner is a hook called here, so all state stays
@@ -291,6 +298,11 @@ export function App({ initialTheme }: { initialTheme: ThemeSettings }) {
               layout={layout}
               shown={view.shown}
               snapshot={view.snapshot}
+              running={
+                opened.repository?.job
+                  ? toolbarJobs[opened.repository.job]
+                  : null
+              }
             />
             <Notices
               snapshot={view.snapshot}
