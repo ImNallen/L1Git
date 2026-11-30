@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { Download, LoaderCircle, RotateCw } from "lucide-react";
 import type { Updates, UpdateState } from "../updates";
 import type { UpdateRestart } from "./UpdateRestart";
@@ -6,6 +6,8 @@ import { settingsDestinations } from "../settingsSearch";
 import { changelog, countsPhrase } from "../domain/changelog";
 import type { Changelog } from "../domain/changelog";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { UpdateGlyph } from "./UpdateGlyph";
+import { animate } from "../motion";
 
 const releases = "https://github.com/ImNallen/L1Git/releases";
 const unavailable = {
@@ -154,11 +156,10 @@ export function UpdatesSettings({
               disabled={locked || checking}
               onClick={() => void updates.check()}
             >
-              {state.kind === "checking" ? (
-                <LoaderCircle size={14} className="spin" />
-              ) : (
-                <WorkspaceIcon name="SettingsRefresh" />
-              )}{" "}
+              <WorkspaceIcon
+                name="SettingsRefresh"
+                className={state.kind === "checking" ? "spin" : ""}
+              />{" "}
               {state.kind === "failed" ? "Retry check" : "Check for updates"}
             </button>
             {state.kind === "available" && (
@@ -212,6 +213,29 @@ export function UpdatesSettings({
   );
 }
 
+/** Lets a stopped spin finish its turn instead of snapping back upright. */
+function useSettledSpin(spinning: boolean) {
+  const element = useRef<HTMLSpanElement>(null);
+  const started = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (spinning) {
+      started.current = performance.now();
+      return;
+    }
+    const start = started.current;
+    started.current = null;
+    if (start === null || !element.current) return;
+    const angle = (((performance.now() - start) % 1000) / 1000) * 360;
+    animate(
+      element.current,
+      [{ transform: `rotate(${angle}deg)` }, { transform: "rotate(360deg)" }],
+      ((360 - angle) / 270) * 1000,
+      { easing: "cubic-bezier(0.3,0.4,0.6,1)" },
+    );
+  }, [spinning]);
+  return element;
+}
+
 export function UpdateAffordance({
   updates,
   restart,
@@ -222,6 +246,7 @@ export function UpdateAffordance({
   const statusId = useId();
   const notesId = useId();
   const { state, track, preferenceError, installedVersion } = updates.snapshot;
+  const checkGlyph = useSettledSpin(state.kind === "checking");
   const log =
     "candidate" in state ? changelog(state.candidate, installedVersion) : null;
   const descriptionId = log ? `${statusId} ${notesId}` : statusId;
@@ -305,16 +330,25 @@ export function UpdateAffordance({
         onClick={() => void action.run?.()}
       >
         {"candidate" in state ? (
-          <img
-            className="update-state-asset"
-            src={`/assets/updates/${state.kind === "available" ? "Available" : state.kind === "downloading" ? "Downloading" : "Ready"}.svg`}
-            alt=""
+          <UpdateGlyph
+            kind={state.kind}
+            progress={
+              state.kind === "downloading" && state.total !== null
+                ? Math.min(1, state.received / state.total)
+                : null
+            }
           />
         ) : (
-          <WorkspaceIcon
-            name="UpdateCheck"
-            className={`update-check-icon${state.kind === "checking" ? " spin" : ""}`}
-          />
+          <>
+            <WorkspaceIcon
+              ref={checkGlyph}
+              name="UpdateCheck"
+              className={`update-check-icon${state.kind === "checking" ? " spin" : ""}`}
+            />
+            {state.kind === "failed" && (
+              <span className="update-failed-dot" aria-hidden="true" />
+            )}
+          </>
         )}
       </button>
       <span

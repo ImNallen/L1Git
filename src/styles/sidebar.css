@@ -782,10 +782,128 @@ input::placeholder {
   background: var(--workspace-update-progress, var(--focus));
   border-radius: 2px;
 }
-.update-state-asset {
-  width: 32px;
-  height: 32px;
+.update-glyph {
+  display: block;
   flex-shrink: 0;
+}
+.update-glyph-tile {
+  fill: #fff;
+  fill-opacity: 0.07;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.update-glyph[data-state="downloading"] .update-glyph-tile {
+  opacity: 1;
+}
+.update-glyph-download,
+.update-glyph-install {
+  stroke: #c7c7c7;
+}
+.update-glyph-download {
+  transform-origin: 16px 16px;
+  transition:
+    opacity 120ms ease-in,
+    transform 120ms ease-in;
+}
+.update-glyph-arrow[data-loop="true"] {
+  animation: update-glyph-drop 1000ms infinite;
+}
+.update-glyph-install {
+  opacity: 0;
+  transition: opacity 150ms ease-out 100ms;
+}
+.update-glyph-arc {
+  transform-origin: 15.95px 16.42px;
+  transform: rotate(90deg);
+  transition: transform 260ms ease-out 100ms;
+}
+.update-glyph-check {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  transition: stroke-dashoffset 220ms ease-out 300ms;
+}
+.update-glyph:is([data-state="downloaded"], [data-state="installing"])
+  > .update-glyph-download {
+  opacity: 0;
+  transform: scale(0.8);
+}
+.update-glyph:is([data-state="downloaded"], [data-state="installing"])
+  > .update-glyph-install {
+  opacity: 1;
+}
+.update-glyph:is([data-state="downloaded"], [data-state="installing"])
+  .update-glyph-arc {
+  transform: rotate(0);
+}
+.update-glyph:is([data-state="downloaded"], [data-state="installing"])
+  .update-glyph-check {
+  stroke-dashoffset: 0;
+}
+.update-glyph:is([data-state="downloaded"], [data-state="installing"])
+  > .update-glyph-dot {
+  fill: #70cba1;
+}
+.update-glyph[data-state="installing"] .update-glyph-arc {
+  animation: update-glyph-install 1000ms linear infinite;
+}
+.update-glyph-ring-track {
+  stroke: rgb(255 255 255 / 10%);
+}
+.update-glyph-ring-fill {
+  stroke: var(--workspace-update-progress, var(--focus));
+  stroke-dasharray: 1;
+  transition: stroke-dashoffset 120ms linear;
+}
+.update-glyph-dot {
+  fill: #79a9ff;
+  stroke: var(--sidebar);
+  transform-origin: 26px 8px;
+  transition: fill 200ms ease-out;
+}
+.update-failed-dot {
+  position: absolute;
+  top: 4px;
+  left: 22px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--sidebar);
+  border-radius: 50%;
+  background: var(--warning);
+}
+@keyframes update-glyph-drop {
+  0% {
+    transform: translateY(0);
+    animation-timing-function: ease-in;
+  }
+  35% {
+    transform: translateY(12px);
+    animation-timing-function: step-end;
+  }
+  36% {
+    transform: translateY(-12px);
+    animation-timing-function: ease-out;
+  }
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+}
+@keyframes update-glyph-install {
+  from {
+    transform: rotate(0);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-glyph [class^="update-glyph-"] {
+    transition: none;
+  }
+  .update-glyph-arrow[data-loop="true"],
+  .update-glyph[data-state="installing"] .update-glyph-arc {
+    animation: none;
+  }
 }
 .update-check-icon {
   width: 18px;
@@ -808,6 +926,9 @@ input::placeholder {
   white-space: nowrap;
 }
 
+.sidebar-updater > .icon-button {
+  position: relative;
+}
 .sidebar-updater > .icon-button:hover:not(:disabled) {
   background: var(--workspace-update-button-hover, var(--control-hover));
 }
