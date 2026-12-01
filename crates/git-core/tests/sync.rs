@@ -1,7 +1,8 @@
 use l1_git_core::{
     Advance, AdvanceOutcome, Blocker, BranchRef, BranchRole, BranchState, BranchStatus,
     Coordinator, ErrorKind, Expect, FetchBranch, FetchFailure, FetchMode, FetchOutcome, Limits,
-    Oid, Operation, RemoteFetch, RemoteRef, RepositoryOverview, SkipReason, worktree_status,
+    Oid, Operation, RebaseOnto, RemoteFetch, RemoteRef, RepositoryOverview, SkipReason,
+    worktree_status,
 };
 use std::{
     fs,
@@ -1802,7 +1803,9 @@ fn rebase_main(
         world.path(),
         &Operation::Rebase {
             branch: branch_ref("main"),
-            onto: RemoteRef::try_from(upstream("main")).unwrap(),
+            onto: RebaseOnto::Upstream {
+                reference: RemoteRef::try_from(upstream("main")).unwrap(),
+            },
         },
         &Expect { head: status.head },
     )

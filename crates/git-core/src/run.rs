@@ -5,9 +5,10 @@ use crate::{
     LineStats, MergeAction, MergeReport, MergeReview, MergeSelection, MergeState, NewRepository,
     NewWorktree, Oid, Operation, OperationProbe, PatchContext, PublishChoice, PublishOptions,
     PullCheckout, PullHead, PullKey, PushAvailability, PushIntent, PushReport, RangeFiles,
-    RangePatch, RebaseOf, ReplayOf, ReplayReview, RepositoryError, RepositoryOverview,
-    RepositoryRefs, RepositorySnapshot, Side, SinceReview, UndoHistory, WantedCommits,
-    WholeFileConflict, WorktreePatch, WorktreeReview, WorktreeSource, WorktreeStatus,
+    RangePatch, RebaseOf, RebaseReview, ReplayOf, ReplayReview, RepositoryError,
+    RepositoryOverview, RepositoryRefs, RepositorySnapshot, Side, SinceReview, UndoHistory,
+    WantedCommits, WholeFileConflict, WorktreePatch, WorktreeReview, WorktreeSource,
+    WorktreeStatus,
     directories::{DirectoryListing, expand_home, home_dir, list_directories},
     file_history::{blame_within, file_history_within},
     git::LocalRead,
@@ -45,6 +46,10 @@ pub enum Request {
         path: String,
         of: ReplayOf,
         head: Head,
+    },
+    RebaseReview {
+        path: String,
+        reference: String,
     },
     RebaseAbort {
         path: String,
@@ -244,6 +249,7 @@ pub enum Response {
     Merge(MergeReport),
     ReplayReview(ReplayReview),
     ReplayAbort(MergeState),
+    RebaseReview(RebaseReview),
     RebaseAbort(MergeState),
     Snapshot(RepositorySnapshot),
     Refs(RepositoryRefs),
@@ -304,6 +310,9 @@ pub fn run(coordinator: &Coordinator, request: Request) -> Result<Response, Repo
         }
         Request::ReplayAbort { path, of, head } => {
             Response::ReplayAbort(coordinator.abort_replay(&path, &of, &head)?)
+        }
+        Request::RebaseReview { path, reference } => {
+            Response::RebaseReview(coordinator.review_rebase(&path, &reference)?)
         }
         Request::RebaseAbort { path, of, head } => {
             Response::RebaseAbort(coordinator.abort_rebase(&path, &of, &head)?)

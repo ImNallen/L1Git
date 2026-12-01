@@ -72,17 +72,7 @@ pub(super) fn review(
             "Select an existing local or remote branch using its full ref name.",
         ));
     }
-    let direct = git::read(
-        &repo.root,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%09%(symref)%09%(objecttype)",
-            &source_ref,
-        ],
-        deadline.reads(),
-    )?;
-    let expected = format!("{source_ref}\t\tcommit");
-    if !git::text(&direct).lines().any(|line| line == expected) {
+    if !exact_branch(repo, &source_ref, deadline)? {
         return Err(refused(
             "Select an exact existing branch ref. Symbolic aliases, tags, and revision expressions cannot be merged.",
         ));
@@ -128,6 +118,29 @@ pub(super) fn review(
         plan,
         prediction,
     })
+}
+
+/// `reference` is a local or remote-tracking branch, named in full, that points
+/// straight at a commit: no symbolic alias, tag, or revision expression.
+pub(in crate::write) fn exact_branch(
+    repo: &Repo,
+    reference: &str,
+    deadline: WriteDeadline,
+) -> Result<bool, RepositoryError> {
+    if !(reference.starts_with("refs/heads/") || reference.starts_with("refs/remotes/")) {
+        return Ok(false);
+    }
+    let direct = git::read(
+        &repo.root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%09%(symref)%09%(objecttype)",
+            reference,
+        ],
+        deadline.reads(),
+    )?;
+    let expected = format!("{reference}\t\tcommit");
+    Ok(git::text(&direct).lines().any(|line| line == expected))
 }
 
 pub(super) fn forecast(

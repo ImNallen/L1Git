@@ -5,8 +5,8 @@ mod review;
 
 use super::{
     Applied, BranchTip, CommitTxn, EntryId, MergeIndexTxn, MergeTxn, Published, RebaseOf,
-    RebaseProgress, ReplayKind, ReplayOf, ReplayProgress, ReplayReview, Repo, commit, files, index,
-    rebase, refs, replay,
+    RebaseProgress, RebaseReview, ReplayKind, ReplayOf, ReplayProgress, ReplayReview, Repo, commit,
+    files, index, rebase, refs, replay,
     store::{self, Identity, LockedStore, Objects},
 };
 use crate::{
@@ -29,6 +29,7 @@ use preflight::{
 };
 use record::{Record, SessionPhase, base, directory, load, load_id, storage};
 pub(super) use record::{checked_dir, persist, read};
+pub(super) use review::exact_branch;
 use review::review;
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
@@ -623,6 +624,25 @@ impl Coordinator {
                 ));
             }
             review(repo, selection, deadline)
+        })
+    }
+
+    /// Says what rebasing the checked-out branch onto `reference`, a local or
+    /// remote-tracking branch, would do, or why L1 Git refuses it. Changes nothing
+    /// but `merge-tree`'s loose objects.
+    pub fn review_rebase(
+        &self,
+        path: &str,
+        reference: &str,
+    ) -> Result<RebaseReview, RepositoryError> {
+        self.merge_read(path, LocalWrite::Rebase, |repo, deadline| {
+            let record = reconcile(repo, deadline)?;
+            if state(repo, record.as_ref(), deadline)? != MergeState::Idle {
+                return Err(refused(
+                    "Finish or abort the operation in progress in this worktree before you rebase.",
+                ));
+            }
+            rebase::review(repo, reference, deadline)
         })
     }
 
