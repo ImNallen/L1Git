@@ -12,6 +12,7 @@ import type {
   BranchTip,
   EntryId,
   Expect,
+  FullRef,
   GitHubRepository,
   Head,
   Oid,
@@ -352,6 +353,10 @@ export async function replayAbort(
   head: Head,
 ) {
   return (await run({ op: "replayAbort", path, of, head })).data;
+}
+
+export async function rebaseReview(path: RepositoryRoot, reference: FullRef) {
+  return (await run({ op: "rebaseReview", path, reference })).data;
 }
 
 export async function rebaseAbort(

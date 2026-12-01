@@ -178,7 +178,7 @@ export function useMergePanel({
           operation: {
             kind: "rebase",
             branch: head.reference,
-            onto: result.onto,
+            onto: { kind: "upstream", reference: result.onto },
           },
           expect: { head },
         });
