@@ -78,6 +78,7 @@ function commands(): Commands {
     pullRebase: vi.fn(),
     mergeUpstream: vi.fn(),
     mergeBranch: vi.fn(),
+    rebaseBranch: vi.fn(),
     replay: vi.fn(),
     push: vi.fn(),
     search: vi.fn(),

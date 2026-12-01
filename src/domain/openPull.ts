@@ -229,7 +229,7 @@ const shortUpstream = (upstream: string) =>
 
 /**
  * L1 Git publishes or pushes only the branch checked out where it opened,
- * as the toolbar's Push does, and never force-pushes. It decides as the
+ * as the toolbar's Push does, but never force-pushes. It decides as the
  * core does, from the branch's upstream: it publishes only a branch with
  * none, and pushes only one whose upstream is `remote`'s branch of the same
  * name, so the push lands on the branch GitHub opens from.

@@ -583,7 +583,7 @@ export function describe(operation: Operation, tense: Tense = "now"): string {
       return `${say(title, past)} ${quoted(operation.message)}`;
     }
     case "rebase":
-      return `${say("Rebase", "Rebased")} ${shortBranch(operation.branch)} onto ${shortRemote(operation.onto)}`;
+      return `${say("Rebase", "Rebased")} ${shortBranch(operation.branch)} onto ${shortRef(operation.onto.reference)}`;
     // Its undo entry holds the whole rebase, whichever step ended it.
     case "continueRebase":
     case "skipRebase":

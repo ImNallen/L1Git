@@ -8,6 +8,7 @@ import {
   installHarness,
   mountApp,
   query,
+  refRow,
 } from "./test/appHarness";
 import type { Harness } from "./test/appHarness";
 import { Refusal } from "./test/fakeBridge";
@@ -219,4 +220,135 @@ it("the inspector shows the rebase with no commit message fields", async () => {
   );
   expect(query("region", "Commit message")).toBeNull();
   expect(query("group", "Commit")).toBeNull();
+});
+
+const REVIEW = "Rebase onto origin/main";
+
+/** Each distinct review read. A remount reads the same one again. */
+const reviews = (app: Harness) =>
+  [
+    ...new Set(
+      app.bridge.log
+        .filter((request) => request.op === "rebaseReview")
+        .map((request) => JSON.stringify(request)),
+    ),
+  ].map((request) => JSON.parse(request) as unknown);
+
+const recorded = (app: Harness) =>
+  app.bridge.respond("write", (request, world, fallback) => {
+    const entry = fallback() as Applied;
+    world.histories.set(request.path as RepositoryRoot, history(entry));
+    return entry;
+  });
+
+async function reviewFromMenu(app: Harness) {
+  await app.click(get("button", /^origin/));
+  await app.contextMenu(refRow("refs/remotes/origin/main")!);
+  await app.click(get("menuitem", "Rebase main onto origin/main…"));
+}
+
+it("the branch menu reviews a rebase onto the selected branch, and Rebase writes what it showed and lands one Undo", async () => {
+  const app = await mountApp();
+  recorded(app);
+  app.bridge.reset();
+  await reviewFromMenu(app);
+  expect(dialogs()).toEqual([REVIEW]);
+  expect(reviews(app)).toEqual([
+    { op: "rebaseReview", path: PIN, reference: "refs/remotes/origin/main" },
+  ]);
+  const dialog = get("dialog", REVIEW);
+  const pair = dialog.querySelector(".merge-pair")!.textContent;
+  expect(pair).toContain(`refs/heads/main${C4}`);
+  expect(pair).toContain(`refs/remotes/origin/main${C3}`);
+  expect(dialog.textContent).toContain(
+    "Replays 3 commits of main onto origin/main, one at a time.",
+  );
+  expect(dialog.textContent).toContain(
+    "Applies cleanly. Undo puts main back where it was.",
+  );
+  expect(app.bridge.count("write")).toBe(0);
+
+  await app.click(get("button", "Rebase", dialog));
+  expect(writes(app)).toEqual([
+    {
+      operation: {
+        kind: "rebase",
+        branch: "refs/heads/main",
+        onto: {
+          kind: "branch",
+          reference: "refs/remotes/origin/main",
+          oid: C3,
+        },
+      },
+      expect: {
+        head: { kind: "attached", reference: "refs/heads/main", oid: C4 },
+      },
+    },
+  ]);
+  expect(dialogs()).toEqual([]);
+  expect(get("status", /Rebased main/).textContent).toBe(
+    "Rebased main onto origin/main.Undo",
+  );
+  expect(
+    await toolbarItem(app, "More", "Undo Rebase main onto origin/main"),
+  ).toBeTruthy();
+});
+
+it("the palette reviews a rebase of the current branch onto the selected branch", async () => {
+  const app = await mountApp();
+  await app.click(refRow("refs/heads/topic")!);
+  app.bridge.reset();
+  await app.runPaletteItem("Rebase current branch onto selected branch…");
+  expect(dialogs()).toEqual(["Rebase onto topic"]);
+  expect(reviews(app)).toEqual([
+    { op: "rebaseReview", path: PIN, reference: "refs/heads/topic" },
+  ]);
+  expect(get("dialog", "Rebase onto topic").textContent).toContain(
+    `refs/heads/topic${C6}`,
+  );
+  expect(app.bridge.count("write")).toBe(0);
+});
+
+it("a rebase that stops closes the review and opens the rebase panel", async () => {
+  const app = await mountApp();
+  app.bridge.respond("write", (_request, world) => {
+    world.merges.set(
+      PIN,
+      rebaseInProgress(PIN, ["notes.txt"], {
+        unresolved: ["notes.txt"],
+        tree: null,
+      }),
+    );
+    throw new Refusal({
+      kind: "rebaseStopped",
+      message:
+        "The rebase stopped on a conflict in commit 2 of 3. Resolve it, then continue or abort the rebase.",
+      output: "",
+    });
+  });
+  await reviewFromMenu(app);
+  await app.click(get("button", "Rebase", get("dialog", REVIEW)));
+  expect(dialogs()).toEqual([]);
+  expect(panel().textContent).toContain(
+    "1 file still has a conflict. Resolve it, then continue the rebase.",
+  );
+  expect(query("alert", /Could not/)).toBeNull();
+});
+
+it("a branch that moved since the review keeps the review open with the reason and reads it again", async () => {
+  const app = await mountApp();
+  const message =
+    "origin/main moved since L1 Git showed the rebase, so nothing changed. Review it again.";
+  app.bridge.fail("write", {
+    kind: "staleView",
+    reason: "branchChanged",
+    message,
+  });
+  await reviewFromMenu(app);
+  app.bridge.reset();
+  await app.click(get("button", "Rebase", get("dialog", REVIEW)));
+  expect(dialogs()).toEqual([REVIEW]);
+  expect(get("alert", /moved since/).textContent).toBe(message);
+  expect(app.bridge.count("rebaseReview")).toBeGreaterThan(0);
+  expect(query("alert", /Could not rebase/)).toBeNull();
 });

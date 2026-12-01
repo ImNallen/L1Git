@@ -135,7 +135,7 @@ export function OpenPullPopover({
   statuses: readonly BranchStatus[];
   /** `read` tells the account GitHub is signed in as now. */
   host: Pick<HostClient, "ask" | "openPull" | "read">;
-  /** The toolbar's Push and Publish, which never force. */
+  /** The toolbar's Push and Publish. The popover refuses a lease, so it never forces. */
   push: (
     root: RepositoryRoot,
     intent: PushIntent,

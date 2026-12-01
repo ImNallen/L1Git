@@ -22,6 +22,7 @@ const menus: { kind: ToolbarMenuKind; label: string; actions: ActionId[] }[] = [
       "newBranch",
       "checkout",
       "mergeBranch",
+      "rebaseBranch",
       "mergeUpstream",
       "createTag",
     ],

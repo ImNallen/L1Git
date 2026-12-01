@@ -1,8 +1,13 @@
-import { mergeReviewSchema, mergeStateSchema } from "../domain/merge";
+import {
+  mergeReviewSchema,
+  mergeStateSchema,
+  rebaseReviewSchema,
+} from "../domain/merge";
 import type {
   MergeReview,
   MergeState,
   RebaseProgress,
+  RebaseReview,
   ReplayProgress,
 } from "../domain/merge";
 import type { GitHubHost, HostStatus } from "../domain/host";
@@ -581,6 +586,29 @@ export function mergeReviewFor(root: RepositoryRoot): MergeReview {
         fetch: ["+refs/heads/*:refs/remotes/origin/*"],
       },
     },
+  });
+}
+
+/** The active worktree's branch rebased onto `reference`: three commits that apply cleanly. */
+export function rebaseReviewFor(
+  root: RepositoryRoot,
+  reference: string,
+): RebaseReview {
+  return rebaseReviewSchema.parse({
+    root,
+    branch:
+      root === PIN_FEATURE
+        ? { reference: "refs/heads/feature", oid: C5 }
+        : { reference: "refs/heads/main", oid: C4 },
+    onto: {
+      reference,
+      oid:
+        pinSnapshot().branches.find((branch) => branch.reference === reference)
+          ?.oid ?? C3,
+    },
+    commits: 3,
+    prediction: { kind: "clean" },
+    published: false,
   });
 }
 

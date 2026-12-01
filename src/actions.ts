@@ -105,6 +105,7 @@ export type Commands = {
   pullRebase: () => void;
   mergeUpstream: () => void;
   mergeBranch: () => void;
+  rebaseBranch: () => void;
   replay: (kind: ReplayKind) => void;
   push: () => void;
   search: () => void;
@@ -162,6 +163,7 @@ export type ActionId =
   | "fetchAll"
   | "mergeUpstream"
   | "mergeBranch"
+  | "rebaseBranch"
   | "fastForward"
   | "pullFastForwardIfPossible"
   | "pullFastForwardOnly"
@@ -388,6 +390,12 @@ export const actions: readonly Action[] = [
     title: "Merge selected branch into current branch…",
     available: (context) => writable(context) && context.selectedMergeAvailable,
     run: (commands) => commands.mergeBranch(),
+  },
+  {
+    id: "rebaseBranch",
+    title: "Rebase current branch onto selected branch…",
+    available: (context) => writable(context) && context.selectedMergeAvailable,
+    run: (commands) => commands.rebaseBranch(),
   },
   {
     id: "mergeUpstream",

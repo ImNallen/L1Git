@@ -53,7 +53,10 @@ export type SidebarRefActions = {
   merge?: {
     root: RepositoryRoot;
     disabled: boolean;
+    /** The active worktree's branch, null when it is on no branch. */
+    current: string | null;
     onSelect: (branch: Branch) => void;
+    onRebase: (branch: Branch) => void;
   };
   fastForward?: {
     root: RepositoryRoot;

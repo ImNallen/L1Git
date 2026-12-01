@@ -168,7 +168,7 @@ it("Pull (Rebase) rebases a diverged branch as a write and reports a stop", asyn
       operation: {
         kind: "rebase",
         branch: "refs/heads/main",
-        onto: "refs/remotes/origin/main",
+        onto: { kind: "upstream", reference: "refs/remotes/origin/main" },
       },
       expect: {
         head: { kind: "attached", reference: "refs/heads/main", oid: C4 },
