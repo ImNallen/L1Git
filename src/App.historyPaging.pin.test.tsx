@@ -142,16 +142,42 @@ it("a refresh during a page load wins, and the page load does not stay pending",
   expect(rowCount()).toBe(2_000);
 });
 
-it("search says it searched only the loaded commits while older ones are not loaded", async () => {
+const searchCount = () =>
+  document.querySelector(".history-search-count")?.textContent;
+
+it("search counts matches in the whole history, not only the loaded commits", async () => {
   const app = await mountApp({ world: longHistory });
-  await app.type(get("textbox", "Search loaded history"), "Older 1");
-  expect(document.querySelector(".history-search-count")?.textContent).toBe(
-    "111 matches in loaded history",
-  );
-  await app.type(get("textbox", "Search loaded history"), "Older 2000");
-  expect(document.querySelector(".history-search-count")?.textContent).toBe(
-    "No matches in loaded history",
-  );
+  const search = app.bridge.hold("searchHistory", PIN);
+  await app.type(get("textbox", "Search history"), "Older 1");
+  await search.arrived;
+  expect(searchCount()).toBe("Searching…");
+  search.release();
+  await app.settle();
+  expect(searchCount()).toBe(`${(1_111).toLocaleString()} matches`);
+  expect(rowCount()).toBe(1_000);
+});
+
+it("Enter loads history through a match past the loaded commits and selects it", async () => {
+  const app = await mountApp({ world: longHistory });
+  const input = get("textbox", "Search history");
+  await app.type(input, "Older 150");
+  expect(searchCount()).toBe("11 matches");
+  await app.press("Enter", { target: input });
+  expect(selectedRow()).toMatch(/^Older 150,/);
+  expect(searchCount()).toBe("1 of 11");
+  app.bridge.reset();
+  await app.press("Enter", { target: input });
+  expect(
+    app.bridge.log
+      .filter((request) => request.op === "snapshot")
+      .map((request) => request.history),
+  ).toEqual([2_000]);
+  expect(rowCount()).toBe(2_000);
+  expect(selectedRow()).toMatch(/^Older 1500,/);
+  expect(inspectorTitle()).toBe("Older 1500");
+  expect(searchCount()).toBe("2 of 11");
+  await app.press("Enter", { target: input, shiftKey: true });
+  expect(selectedRow()).toMatch(/^Older 150,/);
 });
 
 it("a reread after the whole history loaded still reaches its first commit", async () => {

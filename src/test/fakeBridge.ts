@@ -25,6 +25,7 @@ import type {
   PullRequests,
 } from "../domain/pullRequest";
 import { repositoryTitle } from "../domain/repository";
+import { normalizeSearch } from "../domain/search";
 import type { GitHubRepository } from "../domain/repository";
 import {
   rangeFilesSchema,
@@ -204,6 +205,9 @@ export function createWorld(): World {
   };
 }
 
+/** As many matches as git-core's `HISTORY_MATCH_LIMIT`. */
+const HISTORY_MATCH_LIMIT = 10_000;
+
 export type Handler = (request: BridgeRequest, world: World) => unknown;
 
 const missing = (path: string): Problem => ({
@@ -310,6 +314,23 @@ const handlers: Record<string, Handler> = {
         (squash) => loaded.has(squash.commit) && loaded.has(squash.tip),
       ),
       historyTruncated: snapshot.commits.length > history,
+    };
+  },
+  searchHistory: (request, world) => {
+    const { commits } = known(world.snapshots, request.path);
+    const needle = normalizeSearch(String(request.query).trim());
+    if (needle === "") return { matches: [], more: false };
+    const matches = commits.flatMap((commit, position) =>
+      commit.oid.startsWith(needle) ||
+      [commit.subject, commit.author, commit.email].some((text) =>
+        normalizeSearch(text).includes(needle),
+      )
+        ? [{ oid: commit.oid, position }]
+        : [],
+    );
+    return {
+      matches: matches.slice(0, HISTORY_MATCH_LIMIT),
+      more: matches.length > HISTORY_MATCH_LIMIT,
     };
   },
   refs: (request, world) => {

@@ -1,73 +1,71 @@
-import type { Commit, Oid } from "./repository";
+import type { HistoryMatch, Oid, RepositorySnapshot } from "./repository";
 
 export function normalizeSearch(text: string): string {
   return text.normalize("NFC").toLocaleLowerCase();
 }
 
-type Searchable = Pick<Commit, "oid" | "subject" | "author" | "email">;
+/** Where a history search stands for the current query. */
+export type HistorySearch =
+  | { kind: "idle" }
+  | { kind: "searching" }
+  | { kind: "found"; matches: readonly HistoryMatch[]; more: boolean }
+  | { kind: "failed" };
 
-const folded = new WeakMap<Searchable, string>();
+/**
+ * The matches History offers. A loaded match the branch filter hides drops
+ * out. A match past the loaded commits stays until it loads.
+ */
+export function shownMatches(
+  matches: readonly HistoryMatch[],
+  loaded: ReadonlyMap<Oid, number>,
+  visible: ReadonlySet<Oid>,
+): HistoryMatch[] {
+  return matches.filter(
+    (match) => !loaded.has(match.oid) || visible.has(match.oid),
+  );
+}
 
-function searchText(commit: Searchable): string {
-  let text = folded.get(commit);
-  if (text === undefined) {
-    text = normalizeSearch(
-      `${commit.subject}\0${commit.author}\0${commit.email}`,
-    );
-    folded.set(commit, text);
+export function matchCount(search: HistorySearch, selected: Oid | null) {
+  switch (search.kind) {
+    case "idle":
+      return "";
+    case "searching":
+      return "Searching…";
+    case "failed":
+      return "Could not search";
+    case "found": {
+      const total = search.matches.length;
+      if (total === 0) return "No matches";
+      const all = `${total.toLocaleString()}${search.more ? "+" : ""}`;
+      const at = search.matches.findIndex((match) => match.oid === selected);
+      if (at >= 0) return `${(at + 1).toLocaleString()} of ${all}`;
+      return `${all} ${total === 1 && !search.more ? "match" : "matches"}`;
+    }
   }
-  return text;
 }
 
-export function matchCommits(
-  commits: readonly Searchable[],
-  query: string,
-): Oid[] {
-  const needle = normalizeSearch(query.trim());
-  if (needle === "") return [];
-  const matches: Oid[] = [];
-  for (const commit of commits)
-    if (commit.oid.startsWith(needle) || searchText(commit).includes(needle))
-      matches.push(commit.oid);
-  return matches;
-}
-
-type MatchPositions = ReadonlyMap<Oid, number>;
-
-export function matchPositions(matches: readonly Oid[]): MatchPositions {
-  return new Map(matches.map((oid, index) => [oid, index]));
-}
-
-export function matchCount(
-  query: string,
-  matches: MatchPositions,
-  selected: Oid | null,
-): string {
-  if (query.trim() === "") return "";
-  const total = matches.size;
-  if (total === 0) return "No matches";
-  const at = selected === null ? undefined : matches.get(selected);
-  if (at === undefined)
-    return `${total.toLocaleString()} ${total === 1 ? "match" : "matches"}`;
-  return `${(at + 1).toLocaleString()} of ${total.toLocaleString()}`;
-}
-
-export function stepMatch(
-  commits: readonly Pick<Commit, "oid">[],
-  matches: MatchPositions,
-  selected: Oid | null,
+/**
+ * The match after or before `from`, a position in history, wrapping around.
+ * Without `from` it is the first or the last match.
+ */
+export function nextMatch(
+  matches: readonly HistoryMatch[],
+  from: number | null,
   by: 1 | -1,
-): Oid | null {
-  const count = commits.length;
-  if (matches.size === 0 || count === 0) return null;
-  const selectedRow =
-    selected === null
-      ? -1
-      : commits.findIndex((commit) => commit.oid === selected);
-  const start = selectedRow >= 0 ? selectedRow : by === 1 ? -1 : count;
-  for (let step = 1; step <= count; step++) {
-    const oid = commits[(start + by * step + count) % count]?.oid;
-    if (oid !== undefined && matches.has(oid)) return oid;
-  }
-  return null;
+): HistoryMatch | null {
+  const next =
+    by === 1
+      ? matches.find((match) => from === null || match.position > from)
+      : matches.findLast((match) => from === null || match.position < from);
+  return next ?? (by === 1 ? matches[0] : matches.at(-1)) ?? null;
+}
+
+/** Changes when a ref the history walks from moves, so a search reruns. */
+export function historyTips(snapshot: RepositorySnapshot): string {
+  return JSON.stringify([
+    snapshot.head,
+    snapshot.branches.map((branch) => [branch.reference, branch.oid]),
+    snapshot.tags.map((tag) => [tag.reference, tag.oid]),
+    snapshot.worktrees.map((worktree) => worktree.head),
+  ]);
 }

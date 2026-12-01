@@ -24,7 +24,7 @@ export function HistorySearch({
       <WorkspaceIcon name="SettingsSearch" />
       <input
         ref={inputRef}
-        aria-label="Search loaded history"
+        aria-label="Search history"
         placeholder="Search commits"
         spellCheck={false}
         value={query}

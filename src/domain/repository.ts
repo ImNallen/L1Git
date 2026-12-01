@@ -169,6 +169,12 @@ export const snapshotSchema = z.object({
   squashes: z.array(squashSchema),
   historyTruncated: z.boolean(),
 });
+export const historyMatchesSchema = z.object({
+  matches: z.array(
+    z.object({ oid: oidSchema, position: z.number().int().nonnegative() }),
+  ),
+  more: z.boolean(),
+});
 export const refsSchema = snapshotSchema.pick({
   root: true,
   name: true,
@@ -708,6 +714,8 @@ export type Commit = z.infer<typeof commitSchema>;
 export type Squash = z.infer<typeof squashSchema>;
 export type RepositorySnapshot = z.infer<typeof snapshotSchema>;
 export type RepositoryRefs = z.infer<typeof refsSchema>;
+export type HistoryMatches = z.infer<typeof historyMatchesSchema>;
+export type HistoryMatch = HistoryMatches["matches"][number];
 export type ChangeStatus = z.infer<typeof changeStatusSchema>;
 export type CommitDetail = z.infer<typeof detailSchema>;
 export type ChangedFile = CommitDetail["files"][number];

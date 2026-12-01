@@ -506,9 +506,7 @@ it("names the repository history while keeping its toolbar search visible", asyn
   expect(document.querySelector(".repository-toggle")).toBeNull();
   expect(document.querySelector(".repositories-heading strong")).toBeNull();
   expect(
-    document.querySelector(
-      ".toolbar input[aria-label='Search loaded history']",
-    ),
+    document.querySelector(".toolbar input[aria-label='Search history']"),
   ).not.toBeNull();
 });
 

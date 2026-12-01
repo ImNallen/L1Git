@@ -39,11 +39,12 @@ import {
 import type { HistoryAction, Trail } from "../domain/navigation";
 import { refLabels } from "../domain/refs";
 import {
-  matchPositions,
-  matchCommits,
+  historyTips,
   matchCount,
-  stepMatch,
+  nextMatch,
+  shownMatches,
 } from "../domain/search";
+import type { HistorySearch as Searched } from "../domain/search";
 import { historyPlace, rowSelection, selectedRowId } from "../domain/selection";
 import type { HistoryRow } from "../domain/worktree";
 import {
@@ -52,7 +53,12 @@ import {
   uniqueShortOids,
 } from "../domain/shortOid";
 import { branchVisibility } from "../domain/visibility";
-import type { Commit, Oid, RepositoryRoot } from "../domain/repository";
+import type {
+  Commit,
+  HistoryMatch,
+  Oid,
+  RepositoryRoot,
+} from "../domain/repository";
 import { columnLayout, historyColumns } from "../historyColumns";
 import type { ColumnId } from "../historyColumns";
 import type { UserSelection } from "../shell/navigation";
@@ -62,6 +68,7 @@ import type {
 } from "../shell/useHistoryPane";
 import type { CommitActions } from "../shell/useRefWrites";
 import type { CommitReplay } from "../shell/useMergePanel";
+import { useHistorySearch } from "../useHistorySearch";
 import { useLineStats } from "../useLineStats";
 import { ContextMenu } from "./ContextMenu";
 import { HistorySearch } from "./HistorySearch";
@@ -90,6 +97,7 @@ import { useRowHeights } from "../textDensity";
 const OVERSCAN = 10;
 const HIGHLIGHT_DELAY = 400;
 const NO_COMMITS: readonly Commit[] = [];
+const NO_MATCHES: readonly HistoryMatch[] = [];
 /** Older commits load once the viewport comes this close to the last row. */
 const PAGE_AHEAD_ROWS = 30;
 const viewportOf = (scroller: HTMLElement) => ({
@@ -109,6 +117,8 @@ export type HistoryHandle = {
 };
 
 type Search = { root: RepositoryRoot; query: string };
+/** A step to a match that waits for history to load through it. */
+type Jump = Search & { match: HistoryMatch; by: 1 | -1 };
 
 type Props = {
   ref?: Ref<HistoryHandle>;
@@ -128,7 +138,8 @@ type Props = {
   onShowHistory: () => void;
   searchSlot: HTMLElement | null;
   paging: HistoryPaging;
-  onLoadOlder: () => void;
+  /** Loads at least `count` commits. */
+  onLoadThrough: (count: number) => void;
 };
 
 export function History({
@@ -148,7 +159,7 @@ export function History({
   onShowHistory,
   searchSlot,
   paging,
-  onLoadOlder,
+  onLoadThrough,
 }: Props) {
   const rowHeight = useRowHeights().commit;
   const {
@@ -187,11 +198,33 @@ export function History({
   const searchInput = useRef<HTMLInputElement>(null);
   if (search && search.root !== snapshot.root) setSearch(null);
   const query = search?.query ?? "";
-  const matches = useMemo(
-    () => matchPositions(matchCommits(commits, query)),
-    [commits, query],
+  const tips = useMemo(() => historyTips(snapshot), [snapshot]);
+  const { search: searched, again: searchAgain } = useHistorySearch(
+    snapshot.root,
+    query,
+    tips,
   );
-  const searching = matches.size > 0;
+  const loadedAt = useMemo(
+    () => new Map(snapshot.commits.map((commit, index) => [commit.oid, index])),
+    [snapshot.commits],
+  );
+  const found: Searched = useMemo(
+    () =>
+      searched.kind === "found"
+        ? {
+            ...searched,
+            matches: shownMatches(searched.matches, loadedAt, known),
+          }
+        : searched,
+    [searched, loadedAt, known],
+  );
+  const matches = found.kind === "found" ? found.matches : NO_MATCHES;
+  const matched = useMemo(
+    () => new Set(matches.map((match) => match.oid)),
+    [matches],
+  );
+  const searching = matches.length > 0;
+  const [jump, setJump] = useState<Jump | null>(null);
   const [hovered, setHovered] = useState<Oid | null>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
   const highlight = useMemo(
@@ -445,11 +478,50 @@ export function History({
 
   function step(by: 1 | -1) {
     flushSync(onShowHistory);
-    const oid = stepMatch(snapshot.commits, matches, selectedOid, by);
-    if (oid === null) return;
+    stepFrom(
+      selectedOid === null ? null : (loadedAt.get(selectedOid) ?? null),
+      by,
+    );
+  }
+
+  function stepFrom(from: number | null, by: 1 | -1) {
+    const match = nextMatch(matches, from, by);
+    if (match !== null && !loadedAt.has(match.oid)) {
+      setJump({ root: snapshot.root, query, match, by });
+      return;
+    }
+    setJump(null);
+    if (match !== null) selectMatch(match.oid);
+  }
+
+  function selectMatch(oid: Oid) {
     revealCentered(indexOfRow(rows, oid));
     onSelect({ kind: "commit", oid });
   }
+
+  const landJump = useEffectEvent((jump: Jump) => {
+    if (jump.root !== snapshot.root || jump.query !== query)
+      return setJump(null);
+    const { match, by } = jump;
+    if (
+      snapshot.historyTruncated &&
+      snapshot.commits.length <= match.position
+    ) {
+      if (paging.kind === "failed") setJump(null);
+      else if (paging.kind === "idle" && !busy)
+        onLoadThrough(match.position + 1);
+      return;
+    }
+    setJump(null);
+    if (known.has(match.oid)) selectMatch(match.oid);
+    // The branch filter hides it.
+    else if (loadedAt.has(match.oid)) stepFrom(match.position, by);
+    // The refs moved since the search, so it is no longer in the history.
+    else searchAgain();
+  });
+  useEffect(() => {
+    if (jump !== null) landJump(jump);
+  }, [jump, snapshot, paging.kind, busy]);
 
   function closeMenu() {
     setMenu(null);
@@ -528,9 +600,10 @@ export function History({
     !hidden &&
     rows.length * rowHeight - (viewport.top + viewport.height) <
       Math.max(viewport.height, PAGE_AHEAD_ROWS * rowHeight);
-  const loadOlder = useEffectEvent(onLoadOlder);
+  const loadOlder = () => onLoadThrough(snapshot.commits.length + 1);
+  const loadOlderFromEffect = useEffectEvent(loadOlder);
   useEffect(() => {
-    if (wantsOlder) loadOlder();
+    if (wantsOlder) loadOlderFromEffect();
   }, [wantsOlder]);
   const visibleCommits = useMemo(
     () =>
@@ -591,11 +664,7 @@ export function History({
           <HistorySearch
             inputRef={searchInput}
             query={query}
-            count={
-              snapshot.historyTruncated && query.trim() !== ""
-                ? `${matchCount(query, matches, selectedOid)} in loaded history`
-                : matchCount(query, matches, selectedOid)
-            }
+            count={matchCount(found, selectedOid)}
             canStep={searching}
             onQuery={(next) => {
               flushSync(onShowHistory);
@@ -694,7 +763,7 @@ export function History({
                     ? "Picked for comparison"
                     : null;
               const lit = searching
-                ? entry.kind === "commit" && matches.has(entry.id)
+                ? entry.kind === "commit" && matched.has(entry.id)
                 : highlight?.commits.has(entry.id);
               const rowProps = {
                 id: rowId(entry.id),
@@ -847,7 +916,7 @@ export function History({
           loaded={snapshot.commits.length}
           truncated={snapshot.historyTruncated}
           paging={paging}
-          onLoadOlder={onLoadOlder}
+          onLoadOlder={loadOlder}
         />
         {commits.length === 0 && (
           <div className="history-empty">

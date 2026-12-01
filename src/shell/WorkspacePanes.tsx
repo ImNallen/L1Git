@@ -71,7 +71,7 @@ export function WorkspacePanes({
             busy={view.busy}
             hidden={view.fileOpen}
             paging={app.historyPaging}
-            onLoadOlder={() => void app.loadOlderHistory()}
+            onLoadThrough={(count) => void app.loadHistoryThrough(count)}
           />
           {fileDiff.kind !== "closed" && (
             <Suspense>
