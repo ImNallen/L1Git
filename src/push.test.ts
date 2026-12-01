@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { branchStatusSchema } from "./domain/overview";
 import {
   explainBehindRejection,
+  leaseConfirmation,
   pushAvailabilitySchema,
   pushControl,
   pushDisabledReason,
@@ -17,6 +18,7 @@ const intent = pushIntentSchema.parse({
   destination: "refs/heads/published",
   endpoint: "Local or unrecognized remote",
   tracksEndpoint: true,
+  mode: { kind: "fastForward" },
   fingerprint: "b".repeat(40),
 });
 
@@ -176,5 +178,71 @@ describe("push readiness", () => {
     expect(text(local({ kind: "ahead", upstream: tracking, ahead: 1 }))).toBe(
       "Push rejected. The remote rejected this push.",
     );
+  });
+});
+
+describe("force push with lease", () => {
+  const lease = (replaced: number, dropped: number) =>
+    pushIntentSchema.parse({
+      ...intent,
+      mode: {
+        kind: "lease",
+        expected: "c".repeat(40),
+        replaced,
+        dropped: Array.from({ length: dropped }, (_, index) => ({
+          oid: String(index + 1).repeat(40),
+          subject: `Dropped ${index + 1}`,
+        })),
+      },
+    });
+  const control = (leased: ReturnType<typeof lease>) => {
+    const found = pushControl(
+      { kind: "ready", intent: leased },
+      null,
+      diverged,
+    );
+    if (found.kind !== "lease") throw new Error(`Got ${found.kind}.`);
+    return found;
+  };
+
+  it("names a force push and keeps the stale-info refusal", () => {
+    const leased = lease(2, 0);
+    expect(control(leased).label).toBe("Force push (with lease)");
+    const result = explainBehindRejection(
+      {
+        intent: leased,
+        outcome: { kind: "rejected", message: "The remote branch moved." },
+        refreshProblem: null,
+      },
+      diverged,
+    );
+    expect(pushOutcomeText(result.outcome, result.intent)).toBe(
+      "Push rejected. The remote branch moved.",
+    );
+    expect(pushOutcomeText({ kind: "pushed" }, leased)).toBe(
+      "Force pushed local to origin/published.",
+    );
+  });
+
+  it("says what the push replaces and what it removes", () => {
+    const words = (replaced: number, dropped: number) =>
+      leaseConfirmation(control(lease(replaced, dropped)).intent);
+    expect(words(2, 0)).toEqual({
+      title: "Force push local to origin/published?",
+      replaces:
+        "origin/published has 2 commits that local does not. All 2 are in local as rebased commits. Git refuses the push if someone pushed to origin/published since your last fetch. A push has no Undo.",
+      dropped: null,
+    });
+    expect(words(1, 0).replaces).toContain(
+      "has 1 commit that local does not. It is in local as a rebased commit.",
+    );
+    expect(words(1, 2).replaces).toContain(
+      "has 3 commits that local does not. 1 of them is in local as a rebased commit.",
+    );
+    expect(words(0, 1)).toMatchObject({
+      replaces: expect.stringContaining("None of them is in local."),
+      dropped:
+        "The push removes 1 commit from origin/published whose changes are not in local:",
+    });
   });
 });

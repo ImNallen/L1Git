@@ -19,6 +19,7 @@ const intent = pushIntentSchema.parse({
   destination: "refs/heads/release",
   endpoint: "/private/remote.git",
   tracksEndpoint: true,
+  mode: { kind: "fastForward" },
   fingerprint: "b".repeat(40),
 });
 

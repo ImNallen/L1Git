@@ -470,6 +470,7 @@ const intent = (purpose: "publish" | "upstream") =>
     destination: "refs/heads/topic",
     endpoint: "https://github.com/octo/pin.git",
     tracksEndpoint: true,
+    mode: { kind: "fastForward" },
     fingerprint: "c".repeat(40),
   });
 

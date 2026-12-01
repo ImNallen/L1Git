@@ -19,6 +19,9 @@ pub(crate) enum Mutation<'a> {
         remote: &'a str,
         source: &'a Oid,
         destination: &'a BranchRef,
+        /// The remote tip a rewritten branch replaces. Git refuses the push
+        /// unless the remote branch is still there.
+        lease: Option<&'a Oid>,
     },
     /// Every branch of `remote` with pruning, or only `branch`, the full name of
     /// one branch there. Git then moves that branch's remote-tracking ref as the
@@ -61,25 +64,40 @@ impl Mutation<'_> {
                 remote,
                 source,
                 destination,
-            } => owned(&[
-                &format!("--config-env=remote.{remote}.mirror=L1GIT_PUSH_MIRROR"),
-                // Git reverses positive mappings when matching negative refspecs.
-                // The identity mapping makes this exclusion work with wildcard mappings.
-                "-c",
-                &format!("remote.{remote}.fetch={0}:{0}", destination.as_str()),
-                "-c",
-                &format!("remote.{remote}.fetch=^{}", destination.as_str()),
-                "-c",
-                "push.pushOption=",
-                "push",
-                "--porcelain",
-                "--no-force",
-                "--no-follow-tags",
-                "--recurse-submodules=no",
-                "--",
-                remote,
-                &format!("{}:{}", source.as_str(), destination.as_str()),
-            ]),
+                lease,
+            } => {
+                let mut args: Vec<String> = owned(&[
+                    &format!("--config-env=remote.{remote}.mirror=L1GIT_PUSH_MIRROR"),
+                    // Git reverses positive mappings when matching negative refspecs.
+                    // The identity mapping makes this exclusion work with wildcard mappings.
+                    "-c",
+                    &format!("remote.{remote}.fetch={0}:{0}", destination.as_str()),
+                    "-c",
+                    &format!("remote.{remote}.fetch=^{}", destination.as_str()),
+                    "-c",
+                    "push.pushOption=",
+                    "push",
+                    "--porcelain",
+                    "--no-force",
+                ]);
+                // An explicit expected value, so Git never falls back to the
+                // remote-tracking ref, which a background fetch may have moved.
+                args.extend(lease.map(|expected| {
+                    format!(
+                        "--force-with-lease={}:{}",
+                        destination.as_str(),
+                        expected.as_str()
+                    )
+                }));
+                args.extend(owned(&[
+                    "--no-follow-tags",
+                    "--recurse-submodules=no",
+                    "--",
+                    remote,
+                    &format!("{}:{}", source.as_str(), destination.as_str()),
+                ]));
+                args
+            }
             Self::UpdateTracking {
                 reference,
                 source,

@@ -4,6 +4,15 @@ import type { BranchStatus, Divergence } from "./overview";
 import { oidSchema } from "./repository";
 import { shortBranch } from "./refs";
 
+const pushModeSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("fastForward") }),
+  z.strictObject({
+    kind: z.literal("lease"),
+    expected: oidSchema,
+    replaced: z.number().int().nonnegative(),
+    dropped: z.array(z.strictObject({ oid: oidSchema, subject: z.string() })),
+  }),
+]);
 export const pushIntentSchema = z.strictObject({
   purpose: z.enum(["upstream", "publish"]),
   branch: branchRefSchema,
@@ -12,6 +21,7 @@ export const pushIntentSchema = z.strictObject({
   destination: branchRefSchema,
   endpoint: z.string(),
   tracksEndpoint: z.boolean(),
+  mode: pushModeSchema,
   fingerprint: z.string().regex(/^[0-9a-f]{40}$/),
 });
 const pushUnavailableSchema = z.enum([
@@ -108,6 +118,9 @@ export const pushReportSchema = z.strictObject({
   ]),
 });
 export type PushIntent = z.infer<typeof pushIntentSchema>;
+export type LeaseIntent = PushIntent & {
+  mode: Extract<PushIntent["mode"], { kind: "lease" }>;
+};
 export type PushAvailability = z.infer<typeof pushAvailabilitySchema>;
 export type PushOutcome = z.infer<typeof pushOutcomeSchema>;
 export type PushReport = z.infer<typeof pushReportSchema>;
@@ -170,7 +183,9 @@ export function explainBehindRejection(
   result: PushResult,
   branches: readonly BranchStatus[],
 ): PushResult {
-  if (result.outcome.kind !== "rejected") return result;
+  // A lease names its own refusal: the remote moved since the fetch.
+  if (result.outcome.kind !== "rejected" || result.intent.mode.kind === "lease")
+    return result;
   const counts = countsAgainstDestination(result.intent, branches);
   if (!counts || counts.behind === 0) return result;
   return {
@@ -217,7 +232,7 @@ export function pushOutcomeText(
     case "published":
       return `Published ${shortBranch(intent.branch)} to ${target}. ${outcome.tracking.kind === "set" ? "Upstream set." : outcome.tracking.message}`;
     case "pushed":
-      return `Pushed ${shortBranch(intent.branch)} to ${target}.`;
+      return `${intent.mode.kind === "lease" ? "Force pushed" : "Pushed"} ${shortBranch(intent.branch)} to ${target}.`;
     case "upToDate":
       return `${target} is already up to date.`;
     case "stale":
@@ -237,6 +252,7 @@ export function pushOutcomeText(
 
 export type PushControl =
   | { kind: "ready"; intent: PushIntent; label: string; title: string }
+  | { kind: "lease"; intent: LeaseIntent; label: string; title: string }
   | { kind: "publish"; label: string; title: string }
   | { kind: "disabled"; label: string; title: string };
 
@@ -257,9 +273,11 @@ export function pushControl(
         "Choose an existing remote and review this branch before publishing.",
     };
   const label =
-    preparation?.kind === "ready"
-      ? `Push to ${pushDestination(preparation.intent)}`
-      : "Push";
+    preparation?.kind !== "ready"
+      ? "Push"
+      : preparation.intent.mode.kind === "lease"
+        ? "Force push (with lease)"
+        : `Push to ${pushDestination(preparation.intent)}`;
   const reason = busy ?? pushDisabledReason(preparation);
   if (reason || preparation?.kind !== "ready")
     return {
@@ -274,10 +292,47 @@ export function pushControl(
       label,
       title: `Nothing to push. ${standing(preparation.intent, counts)}`,
     };
+  const { intent } = preparation;
+  if (intent.mode.kind === "lease")
+    return {
+      kind: "lease",
+      intent: { ...intent, mode: intent.mode },
+      label,
+      title: `Replace ${pushDestination(intent)} with the rewritten ${shortBranch(intent.branch)} (${intent.endpoint}). Review first.`,
+    };
   return {
     kind: "ready",
-    intent: preparation.intent,
+    intent,
     label,
-    title: `Push ${shortBranch(preparation.intent.branch)} to ${pushDestination(preparation.intent)} (${preparation.intent.endpoint}).`,
+    title: `Push ${shortBranch(intent.branch)} to ${pushDestination(intent)} (${intent.endpoint}).`,
+  };
+}
+
+const commits = (count: number) =>
+  `${count.toLocaleString()} ${count === 1 ? "commit" : "commits"}`;
+
+/** What a force push with lease replaces, for its confirmation. */
+export function leaseConfirmation(intent: LeaseIntent) {
+  const { replaced, dropped } = intent.mode;
+  const local = shortBranch(intent.branch);
+  const target = pushDestination(intent);
+  const total = replaced + dropped.length;
+  const which =
+    replaced === total
+      ? total === 1
+        ? "It is"
+        : `All ${total.toLocaleString()} are`
+      : `${replaced.toLocaleString()} of them ${replaced === 1 ? "is" : "are"}`;
+  const kept =
+    replaced === 0
+      ? `None of them is in ${local}.`
+      : `${which} in ${local} as ${replaced === 1 ? "a rebased commit" : "rebased commits"}.`;
+  return {
+    title: `Force push ${local} to ${target}?`,
+    replaces: `${target} has ${commits(total)} that ${local} does not. ${kept} Git refuses the push if someone pushed to ${target} since your last fetch. A push has no Undo.`,
+    dropped:
+      dropped.length === 0
+        ? null
+        : `The push removes ${commits(dropped.length)} from ${target} whose changes are not in ${local}:`,
   };
 }

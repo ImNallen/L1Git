@@ -42,7 +42,7 @@ import {
 import { Sidebar } from "./shell/Sidebar";
 import { openedRepository, useSyncControls } from "./shell/sync";
 import { OpenPullHost } from "./shell/OpenPullHost";
-import { PublishHost } from "./shell/SyncRegions";
+import { ForcePushHost, PublishHost } from "./shell/SyncRegions";
 import { Toolbar } from "./shell/Toolbar";
 import { useActiveWorktree } from "./shell/useActiveWorktree";
 import { useDiffPane } from "./shell/useDiffPane";
@@ -397,6 +397,7 @@ export function App({
           focus={focus}
         />
         <PublishHost sync={sync} loop={loop} focus={focus} />
+        <ForcePushHost sync={sync} focus={focus} />
         <BranchHost
           refWrites={refWrites}
           snapshot={view.snapshot}

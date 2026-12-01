@@ -11,9 +11,9 @@ mod remote;
 pub use clone::CloneUrl;
 pub use create::NewRepository;
 pub use push::{
-    PublishChoice, PublishOptions, PublishRemote, PublishRemoteAvailability, PushAvailability,
-    PushIntent, PushOutcome, PushPurpose, PushRefresh, PushReport, PushUnavailable,
-    TrackingOutcome,
+    CommitSummary, PublishChoice, PublishOptions, PublishRemote, PublishRemoteAvailability,
+    PushAvailability, PushIntent, PushMode, PushOutcome, PushPurpose, PushRefresh, PushReport,
+    PushUnavailable, TrackingOutcome,
 };
 pub use remote::{AddRemote, AddRemoteRefresh, AddRemoteReport};
 

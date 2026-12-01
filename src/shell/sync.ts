@@ -9,7 +9,7 @@ import type { AdvanceOutcome, FetchSummary } from "../domain/overview";
 import type { WriteNotice } from "../domain/operations";
 import { explainBehindRejection, pushControl } from "../domain/push";
 import { worktreeHead } from "../domain/worktree";
-import type { PushIntent } from "../domain/push";
+import type { LeaseIntent, PushIntent } from "../domain/push";
 import type {
   Branch,
   RepositoryRoot,
@@ -53,6 +53,9 @@ export type SyncControls = {
   publishingRoot: RepositoryRoot | null;
   publish: (root: RepositoryRoot, intent: PushIntent) => void;
   closePublish: () => void;
+  /** The force push waiting for its confirmation. */
+  leasing: { root: RepositoryRoot; intent: LeaseIntent } | null;
+  closeLease: () => void;
   actions: ActionSlice<"push" | "repository", SyncCommand>;
   sidebar: SidebarRefActions["fastForward"];
 };
@@ -131,6 +134,7 @@ export function useSyncControls({
   const [publishingRoot, setPublishingRoot] = useState<RepositoryRoot | null>(
     null,
   );
+  const [leasing, setLeasing] = useState<SyncControls["leasing"]>(null);
   const { root, state, repository } = opened;
   const branches = repository?.overview.branches ?? [];
   const publishControl = pushControl(
@@ -196,6 +200,8 @@ export function useSyncControls({
     publishingRoot,
     publish: pushFrom,
     closePublish: () => setPublishingRoot(null),
+    leasing,
+    closeLease: () => setLeasing(null),
     actions: defineSlice({
       context: {
         push: root ? publishControl : null,
@@ -221,6 +227,8 @@ export function useSyncControls({
         push: () => {
           if (root && publishControl.kind === "ready")
             pushFrom(root, publishControl.intent);
+          else if (root && publishControl.kind === "lease")
+            setLeasing({ root, intent: publishControl.intent });
           else if (root && publishControl.kind === "publish")
             setPublishingRoot(root);
         },
