@@ -12,6 +12,7 @@ import { shortBranch } from "../domain/refs";
 import type { SidebarRefActions } from "./useRefWrites";
 import type {
   Branch,
+  FullRef,
   ReplayKind,
   ReplayOf,
   RepositoryRoot,
@@ -58,6 +59,7 @@ export type MergePanel = {
     | "pull",
     | "mergeUpstream"
     | "mergeBranch"
+    | "rebaseBranch"
     | "replay"
     | "pullFastForwardIfPossible"
     | "pullFastForwardOnly"
@@ -108,10 +110,15 @@ export function useMergePanel({
     root: RepositoryRoot;
     of: ReplayOf;
   } | null>(null);
+  const [rebaseReview, setRebaseReview] = useState<{
+    root: RepositoryRoot;
+    onto: FullRef;
+  } | null>(null);
   const { root, mergeState } = active;
   useEffect(() => {
     setReview(null);
     setReplayReview(null);
+    setRebaseReview(null);
   }, [root]);
   const head = worktreeHead(snapshot?.worktrees, root);
   const eligible =
@@ -147,8 +154,12 @@ export function useMergePanel({
   const selectedMergeAvailable = canMerge && selectedBranch !== null;
   const pinned = review?.root === root ? review : null;
   const pinnedReplay = replayReview?.root === root ? replayReview : null;
+  const pinnedRebase = rebaseReview?.root === root ? rebaseReview : null;
   function open(selection: MergeSelection) {
     if (root && canMerge) setReview({ root, selection });
+  }
+  function openRebase(onto: FullRef) {
+    if (root && canMerge) setRebaseReview({ root, onto });
   }
   function openReplay(of: ReplayOf) {
     if (root && idle) setReplayReview({ root, of });
@@ -197,8 +208,10 @@ export function useMergePanel({
       ? {
           root: snapshot.root,
           disabled: !canMerge,
+          current: replayBranch,
           onSelect: (branch) =>
             open({ kind: "branch", reference: branch.reference }),
+          onRebase: (branch) => openRebase(branch.reference),
         }
       : undefined,
     commitReplay: {
@@ -244,12 +257,16 @@ export function useMergePanel({
             busy,
             write: writes.write,
             abort: writes.abortRebase,
+            dismiss: writes.dismiss,
+            review: pinnedRebase?.onto ?? null,
+            onCloseReview: () => setRebaseReview(null),
             onInspect: inspect,
           }
         : null,
     actions: defineSlice({
       context: {
-        dialogOpen: pinned !== null || pinnedReplay !== null,
+        dialogOpen:
+          pinned !== null || pinnedReplay !== null || pinnedRebase !== null,
         merging: active.merging,
         mergeAvailable: available,
         selectedMergeAvailable,
@@ -260,6 +277,10 @@ export function useMergePanel({
         mergeBranch: () => {
           if (selectedMergeAvailable && selectedBranch)
             open({ kind: "branch", reference: selectedBranch.reference });
+        },
+        rebaseBranch: () => {
+          if (selectedMergeAvailable && selectedBranch)
+            openRebase(selectedBranch.reference);
         },
         mergeUpstream: () => {
           if (available) open({ kind: "upstream" });
