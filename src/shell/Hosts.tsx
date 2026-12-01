@@ -1,5 +1,7 @@
 import { paletteItems } from "../palette";
 import type { AppearanceState } from "../appearance";
+import { isDefaultTextDensity } from "../textDensity";
+import type { TextDensityState } from "../textDensity";
 import { AppearanceSettings } from "../components/AppearanceSettings";
 import { AddRepositoryPalette } from "../components/AddRepositoryPalette";
 import { CommandPalette } from "../components/CommandPalette";
@@ -131,6 +133,7 @@ export function AddRepositoryHost({
 export function SettingsHost({
   settings,
   appearance,
+  text,
   fetching,
   updates,
   restart,
@@ -138,6 +141,7 @@ export function SettingsHost({
 }: {
   settings: Pick<ScreenState, "screen" | "section" | "setSection" | "leave">;
   appearance: AppearanceState;
+  text: TextDensityState;
   fetching: ReturnType<typeof useFetchSettings>;
   updates: Updates;
   restart: UpdateRestart;
@@ -170,7 +174,12 @@ export function SettingsHost({
                     }
                   },
                 }
-              : undefined
+              : settings.section === "appearance"
+                ? {
+                    disabled: isDefaultTextDensity(text.settings),
+                    run: text.restoreDefaults,
+                  }
+                : undefined
           }
         >
           {
@@ -186,7 +195,9 @@ export function SettingsHost({
                   restart={restart}
                 />
               ),
-              appearance: <AppearanceSettings appearance={appearance} />,
+              appearance: (
+                <AppearanceSettings appearance={appearance} text={text} />
+              ),
               hosts: <HostsSettings host={host} />,
             }[settings.section]
           }

@@ -11,6 +11,8 @@ import { useOverview } from "./overview";
 import type { RepositoryState } from "./overview";
 import { macNative } from "./repositories";
 import type { ThemeSettings } from "./themes/catalog";
+import { RowHeightsContext, useTextDensity } from "./textDensity";
+import type { TextDensity } from "./textDensity";
 import { useUpdates } from "./updates";
 import { useRepositoryRefs } from "./useRepositoryRefs";
 import { useWorkspace } from "./useWorkspace";
@@ -72,8 +74,15 @@ const toolbarJobs: Record<
  * The composition root. Every owner is a hook called here, so all state stays
  * in this fiber and the order of these calls is the order effects run in.
  */
-export function App({ initialTheme }: { initialTheme: ThemeSettings }) {
+export function App({
+  initialTheme,
+  initialText,
+}: {
+  initialTheme: ThemeSettings;
+  initialText: TextDensity;
+}) {
   const appearance = useAppearance(initialTheme);
+  const text = useTextDensity(initialText);
   const app = useWorkspace();
   const view = workspaceView(app);
   const fetchSettings = useFetchSettings();
@@ -246,181 +255,186 @@ export function App({ initialTheme }: { initialTheme: ThemeSettings }) {
     files.persistenceError;
 
   return (
-    <div
-      className={`app ${macNative ? "native-mac" : ""} ${layout.sidebarOpen ? "" : "sidebar-hidden"} ${inspectorShown ? "" : "inspector-hidden"}`}
-    >
-      <SidebarToggle layout={layout} toggle={commands.toggleSidebar} />
-      <Sidebar
-        layout={layout}
-        screen={screen}
-        pulls={pulls}
-        commands={commands}
-        entries={app.catalog.entries}
-        expansion={expansion}
-        refs={sidebarRefs.refs}
-        activePath={view.activePath}
-        sync={overview.view.syncByRoot}
-        operations={overview.view.operations}
-        navigation={nav.sidebar}
-        refActions={{
-          ...refWrites.sidebarActions,
-          merge: merge.sidebar,
-          fastForward: sync.sidebar,
-          openPull: openPull.sidebar,
-        }}
-        updates={updates}
-        restart={restart}
-      />
-      <main className="workspace">
-        {pulls.visited && (
-          <PullRequests
-            ref={focus.pullRequestsRef}
-            hidden={!onPulls}
-            status={host.status}
-            hostProblem={host.problem}
-            onCheckHost={() => void host.refresh()}
-            state={pulls}
-            files={files}
-            checkout={checkout}
-            layout={layout}
-            theme={appearance.variant.appearance}
-            painted={isPainted(appearance.variant)}
-            onSignIn={() => commands.openSettings("hosts")}
-            onBack={commands.closePullRequest}
-            onLeave={commands.showHistory}
-          />
-        )}
-        <div className="repository-workspace" hidden={onPulls}>
-          <div className="repository-content">
-            <Toolbar
-              actions={actions}
-              searchSlot={layout.setSearchSlot}
+    <RowHeightsContext value={text.rows}>
+      <div
+        className={`app ${macNative ? "native-mac" : ""} ${layout.sidebarOpen ? "" : "sidebar-hidden"} ${inspectorShown ? "" : "inspector-hidden"}`}
+      >
+        <SidebarToggle layout={layout} toggle={commands.toggleSidebar} />
+        <Sidebar
+          layout={layout}
+          screen={screen}
+          pulls={pulls}
+          commands={commands}
+          entries={app.catalog.entries}
+          expansion={expansion}
+          refs={sidebarRefs.refs}
+          activePath={view.activePath}
+          sync={overview.view.syncByRoot}
+          operations={overview.view.operations}
+          navigation={nav.sidebar}
+          refActions={{
+            ...refWrites.sidebarActions,
+            merge: merge.sidebar,
+            fastForward: sync.sidebar,
+            openPull: openPull.sidebar,
+          }}
+          updates={updates}
+          restart={restart}
+        />
+        <main className="workspace">
+          {pulls.visited && (
+            <PullRequests
+              ref={focus.pullRequestsRef}
+              hidden={!onPulls}
+              status={host.status}
+              hostProblem={host.problem}
+              onCheckHost={() => void host.refresh()}
+              state={pulls}
+              files={files}
+              checkout={checkout}
               layout={layout}
-              shown={view.shown}
-              snapshot={view.snapshot}
-              running={
-                opened.repository?.job
-                  ? toolbarJobs[opened.repository.job]
-                  : null
-              }
+              theme={appearance.variant.appearance}
+              painted={isPainted(appearance.variant)}
+              onSignIn={() => commands.openSettings("hosts")}
+              onBack={commands.closePullRequest}
+              onLeave={commands.showHistory}
             />
-            <Notices
-              snapshot={view.snapshot}
-              writes={writes}
-              merge={merge}
-              drafts={drafts}
-              sync={sync}
-              persistenceError={persistenceError}
-              error={app.current?.error}
-              onRetry={() => void loop.refreshRepository()}
-              rule={history.rule}
-              nav={nav}
-              worktree={{ refWrites, open: commands.openRepository }}
-              openPull={openPull}
-            />
-            <WorkspacePanes
-              searchSlot={layout.searchSlot}
+          )}
+          <div className="repository-workspace" hidden={onPulls}>
+            <div className="repository-content">
+              <Toolbar
+                actions={actions}
+                searchSlot={layout.setSearchSlot}
+                layout={layout}
+                shown={view.shown}
+                snapshot={view.snapshot}
+                running={
+                  opened.repository?.job
+                    ? toolbarJobs[opened.repository.job]
+                    : null
+                }
+              />
+              <Notices
+                snapshot={view.snapshot}
+                writes={writes}
+                merge={merge}
+                drafts={drafts}
+                sync={sync}
+                persistenceError={persistenceError}
+                error={app.current?.error}
+                onRetry={() => void loop.refreshRepository()}
+                rule={history.rule}
+                nav={nav}
+                worktree={{ refWrites, open: commands.openRepository }}
+                openPull={openPull}
+              />
+              <WorkspacePanes
+                searchSlot={layout.searchSlot}
+                app={app}
+                view={view}
+                history={history}
+                columns={columns}
+                nav={nav}
+                commitActions={refWrites.commitActions}
+                commitReplay={merge.commitReplay}
+                focus={focus}
+                diff={diff}
+                loop={loop}
+                appearance={appearance}
+                onAdd={commands.addRepository}
+              />
+            </div>
+            <InspectorPane
+              layout={layout}
               app={app}
-              view={view}
-              history={history}
-              columns={columns}
+              snapshot={view.snapshot}
               nav={nav}
-              commitActions={refWrites.commitActions}
-              commitReplay={merge.commitReplay}
-              focus={focus}
-              diff={diff}
-              loop={loop}
-              appearance={appearance}
-              onAdd={commands.addRepository}
+              history={history}
+              staging={staging}
+              rereadChanges={loop.rereadChanges}
             />
           </div>
-          <InspectorPane
+        </main>
+        {(!onPulls || pulls.opened) && (
+          <InspectorToggle
             layout={layout}
-            app={app}
-            snapshot={view.snapshot}
-            nav={nav}
-            history={history}
-            staging={staging}
-            rereadChanges={loop.rereadChanges}
+            label={
+              onPulls
+                ? "Toggle pull request details"
+                : "Toggle commit inspector"
+            }
+            visible={inspectorShown}
+            disabled={!onPulls && !view.shown}
+            toggle={commands.toggleInspector}
           />
-        </div>
-      </main>
-      {(!onPulls || pulls.opened) && (
-        <InspectorToggle
-          layout={layout}
-          label={
-            onPulls ? "Toggle pull request details" : "Toggle commit inspector"
-          }
-          visible={inspectorShown}
-          disabled={!onPulls && !view.shown}
-          toggle={commands.toggleInspector}
+        )}
+        {/* Overlays in this order, so dialogs opened in one commit stack as before. */}
+        <RetainedResolutionHost
+          drafts={drafts}
+          changes={app.changes}
+          appearance={appearance}
+          writes={writes}
         />
-      )}
-      {/* Overlays in this order, so dialogs opened in one commit stack as before. */}
-      <RetainedResolutionHost
-        drafts={drafts}
-        changes={app.changes}
-        appearance={appearance}
-        writes={writes}
-      />
-      <SettingsHost
-        settings={screen}
-        appearance={appearance}
-        fetching={fetchSettings}
-        updates={updates}
-        restart={restart}
-        host={host}
-      />
-      <PaletteHost
-        palette={palette}
-        actions={actions}
-        entries={app.catalog.entries}
-        snapshot={view.snapshot}
-      />
-      <EditMessageHost
-        refWrites={refWrites}
-        writes={writes}
-        nav={nav}
-        focus={focus}
-      />
-      <PublishHost sync={sync} loop={loop} focus={focus} />
-      <BranchHost
-        refWrites={refWrites}
-        snapshot={view.snapshot}
-        writes={writes}
-        nav={nav}
-        focus={focus}
-      />
-      <TagHost
-        refWrites={refWrites}
-        snapshot={view.snapshot}
-        writes={writes}
-        nav={nav}
-        focus={focus}
-      />
-      <CheckoutCommitHost refWrites={refWrites} />
-      <TryLocallyHost
-        refWrites={refWrites}
-        snapshot={view.snapshot}
-        focus={focus}
-      />
-      <RemoveWorktreeHost refWrites={refWrites} />
-      <OpenPullHost
-        openPull={openPull}
-        snapshot={view.snapshot}
-        host={host}
-        statuses={opened.repository?.overview.branches}
-        push={overview.store.push}
-      />
-      <StashHost staging={staging} writes={writes} />
-      <DropStashHost
-        refWrites={refWrites}
-        snapshot={view.snapshot}
-        writes={writes}
-      />
-      <DiscardHost staging={staging} writes={writes} />
-      <DiscardPartHost diff={diff} />
-      <AddRepositoryHost nav={nav} />
-    </div>
+        <SettingsHost
+          settings={screen}
+          appearance={appearance}
+          text={text}
+          fetching={fetchSettings}
+          updates={updates}
+          restart={restart}
+          host={host}
+        />
+        <PaletteHost
+          palette={palette}
+          actions={actions}
+          entries={app.catalog.entries}
+          snapshot={view.snapshot}
+        />
+        <EditMessageHost
+          refWrites={refWrites}
+          writes={writes}
+          nav={nav}
+          focus={focus}
+        />
+        <PublishHost sync={sync} loop={loop} focus={focus} />
+        <BranchHost
+          refWrites={refWrites}
+          snapshot={view.snapshot}
+          writes={writes}
+          nav={nav}
+          focus={focus}
+        />
+        <TagHost
+          refWrites={refWrites}
+          snapshot={view.snapshot}
+          writes={writes}
+          nav={nav}
+          focus={focus}
+        />
+        <CheckoutCommitHost refWrites={refWrites} />
+        <TryLocallyHost
+          refWrites={refWrites}
+          snapshot={view.snapshot}
+          focus={focus}
+        />
+        <RemoveWorktreeHost refWrites={refWrites} />
+        <OpenPullHost
+          openPull={openPull}
+          snapshot={view.snapshot}
+          host={host}
+          statuses={opened.repository?.overview.branches}
+          push={overview.store.push}
+        />
+        <StashHost staging={staging} writes={writes} />
+        <DropStashHost
+          refWrites={refWrites}
+          snapshot={view.snapshot}
+          writes={writes}
+        />
+        <DiscardHost staging={staging} writes={writes} />
+        <DiscardPartHost diff={diff} />
+        <AddRepositoryHost nav={nav} />
+      </div>
+    </RowHeightsContext>
   );
 }

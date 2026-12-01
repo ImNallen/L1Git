@@ -69,6 +69,7 @@ describe("shell boundaries", () => {
     if (!app?.body) throw new Error("App is not a function declaration");
     expect(hookCalls(app.body)).toEqual([
       "useAppearance",
+      "useTextDensity",
       "useWorkspace",
       "useFetchSettings",
       "useUpdates",

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { initializeAppearance } from "./appearance";
+import { initializeTextDensity } from "./textDensity";
 
 const firstPaint = readFileSync(
   join(process.cwd(), "public/first-paint.js"),
@@ -64,4 +65,23 @@ it("the first paint follows the system before the app has ever run", () => {
   systemPrefersDark(false);
   new Function(firstPaint)();
   expect(paintedRoot().theme).toBe("light");
+});
+
+it("the first paint uses the saved fonts and density", () => {
+  systemPrefersDark(true);
+  localStorage.setItem(
+    "l1git.textDensity",
+    JSON.stringify({
+      interfaceFont: { kind: "system" },
+      codeFont: { kind: "installed", family: "Fira Code" },
+      density: "comfortable",
+    }),
+  );
+  initializeAppearance();
+  initializeTextDensity();
+  const app = paintedRoot();
+  expect(app.style).toContain("--row-branch: 34px");
+  clearRoot();
+  new Function(firstPaint)();
+  expect(paintedRoot()).toEqual(app);
 });

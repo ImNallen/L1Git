@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SettingsSection } from "../actions";
 import { useAppearance } from "../appearance";
 import { DEFAULT_THEME_SETTINGS } from "../themes/catalog";
+import { DEFAULT_TEXT_DENSITY, useTextDensity } from "../textDensity";
 import { createUpdatesClient } from "../updates";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { GeneralSettings } from "./GeneralSettings";
@@ -19,6 +20,7 @@ function View() {
   const [open, setOpen] = useState(true);
   const [section, setSection] = useState<SettingsSection>("general");
   const appearance = useAppearance(DEFAULT_THEME_SETTINGS);
+  const text = useTextDensity(DEFAULT_TEXT_DENSITY);
   const [client] = useState(() => createUpdatesClient(null));
   const updates = { ...client.read(), ...client };
   const restart = useUpdateRestart(updates);
@@ -42,7 +44,7 @@ function View() {
               restart={restart}
             />
           ) : (
-            <AppearanceSettings appearance={appearance} />
+            <AppearanceSettings appearance={appearance} text={text} />
           )}
         </SettingsDialog>
       )}

@@ -17,6 +17,7 @@ import type { ChangeStatus } from "../domain/repository";
 import { counted } from "../domain/pullRequestDetail";
 import { useTreeMotion } from "./useTreeMotion";
 import { ContextMenu } from "./ContextMenu";
+import { useRowHeights } from "../textDensity";
 
 export const changeStatuses = {
   A: { label: "added", gitStatus: "added" },
@@ -67,7 +68,6 @@ type Props = {
   overTree?: ReactNode;
 };
 
-const ROW_HEIGHT = 34;
 /** The stylesheet knows the part by its color. */
 const VIEWED = { text: "✓", color: "var(--viewed)" };
 const VIEWED_NOW = { text: "✓", color: "var(--viewed-now)" };
@@ -95,10 +95,17 @@ function fittedTreeHeight(
   maxRows: number | undefined,
 ) {
   if (maxRows === undefined) return 0;
-  return Math.min(model.getVisibleCount(), maxRows) * ROW_HEIGHT + 8;
+  return Math.min(model.getVisibleCount(), maxRows) * model.getItemHeight() + 8;
 }
 
-export function ChangedFileTree({
+/** The tree fixes its row height when it is made, so a new height makes a new tree. */
+export function ChangedFileTree(props: Props) {
+  const rowHeight = useRowHeights().file;
+  return <RowsTree key={rowHeight} rowHeight={rowHeight} {...props} />;
+}
+
+function RowsTree({
+  rowHeight,
   files,
   selectedPath,
   onSelectFile,
@@ -112,7 +119,7 @@ export function ChangedFileTree({
   comments,
   viewed,
   overTree,
-}: Props) {
+}: Props & { rowHeight: number }) {
   const decorations = useRef<{
     comments: Props["comments"];
     viewed: Props["viewed"];
@@ -141,7 +148,7 @@ export function ChangedFileTree({
     initialExpansion,
     flattenEmptyDirectories,
     density: "default",
-    itemHeight: ROW_HEIGHT,
+    itemHeight: rowHeight,
     icons: { set: "minimal", colored: false },
     renderRowDecoration: ({ item }) => {
       if (item.kind === "directory")

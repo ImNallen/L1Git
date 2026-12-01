@@ -549,7 +549,7 @@ input::placeholder {
   background: var(--control-hover);
 }
 .branch-row {
-  height: 30px;
+  height: var(--row-branch);
   margin-block: 2px;
 }
 .branch-row.head:not(.selected),

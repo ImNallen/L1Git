@@ -1,6 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 mod activity;
+mod fonts;
 mod host;
 mod updater;
 mod watch;
@@ -73,6 +74,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             repository_run,
             watch::repository_watch,
+            fonts::installed_fonts,
             host::host_run,
             updater::updater_snapshot,
             updater::updater_check,

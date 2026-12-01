@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppearance } from "../appearance";
 import { DEFAULT_THEME_SETTINGS } from "../themes/catalog";
+import { DEFAULT_TEXT_DENSITY, useTextDensity } from "../textDensity";
 import { AppearanceSettings } from "./AppearanceSettings";
 
 let container: HTMLDivElement;
@@ -11,7 +12,10 @@ let root: ReturnType<typeof createRoot>;
 
 function View() {
   return (
-    <AppearanceSettings appearance={useAppearance(DEFAULT_THEME_SETTINGS)} />
+    <AppearanceSettings
+      appearance={useAppearance(DEFAULT_THEME_SETTINGS)}
+      text={useTextDensity(DEFAULT_TEXT_DENSITY)}
+    />
   );
 }
 

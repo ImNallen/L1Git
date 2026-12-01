@@ -71,7 +71,6 @@ import {
   CommitNode,
   GraphCell,
   NO_EDGES,
-  ROW_HEIGHT,
   WORKTREE_DASH,
   WorktreeNode,
   color,
@@ -86,12 +85,13 @@ import {
 } from "./HistoryCells";
 import { MoreRefs, RefBadge } from "./RefBadges";
 import { primaryModifier } from "../actions";
+import { useRowHeights } from "../textDensity";
 
 const OVERSCAN = 10;
 const HIGHLIGHT_DELAY = 400;
 const NO_COMMITS: readonly Commit[] = [];
 /** Older commits load once the viewport comes this close to the last row. */
-const PAGE_AHEAD = 30 * ROW_HEIGHT;
+const PAGE_AHEAD_ROWS = 30;
 const viewportOf = (scroller: HTMLElement) => ({
   top: scroller.scrollTop,
   height: scroller.clientHeight,
@@ -150,6 +150,7 @@ export function History({
   paging,
   onLoadOlder,
 }: Props) {
+  const rowHeight = useRowHeights().commit;
   const {
     snapshot,
     visibleCommits: commits,
@@ -333,9 +334,9 @@ export function History({
     const scroller = scrollRef.current;
     if (!scroller) return false;
     const height = bodyHeight(scroller);
-    const rowTop = index * ROW_HEIGHT;
+    const rowTop = index * rowHeight;
     return (
-      rowTop + ROW_HEIGHT > scroller.scrollTop &&
+      rowTop + rowHeight > scroller.scrollTop &&
       rowTop < scroller.scrollTop + height
     );
   }
@@ -344,7 +345,7 @@ export function History({
     const scroller = scrollRef.current;
     if (index < 0 || !scroller || rowShown(index)) return;
     const height = bodyHeight(scroller);
-    scroller.scrollTop = index * ROW_HEIGHT + ROW_HEIGHT / 2 - height / 2;
+    scroller.scrollTop = index * rowHeight + rowHeight / 2 - height / 2;
     setViewport(viewportOf(scroller));
   }
   const revealFromEffect = useEffectEvent(revealCentered);
@@ -426,7 +427,7 @@ export function History({
         if (selectedShown)
           scroller.scrollTop = revealRow(
             selectedRow,
-            ROW_HEIGHT,
+            rowHeight,
             scroller.scrollTop,
             bodyHeight(scroller),
           );
@@ -503,7 +504,7 @@ export function History({
     if (row === undefined || !scroller) return;
     scroller.scrollTop = revealRow(
       index,
-      ROW_HEIGHT,
+      rowHeight,
       scroller.scrollTop,
       bodyHeight(scroller),
     );
@@ -513,11 +514,11 @@ export function History({
 
   const first = Math.min(
     rows.length,
-    Math.max(0, Math.floor(viewport.top / ROW_HEIGHT) - OVERSCAN),
+    Math.max(0, Math.floor(viewport.top / rowHeight) - OVERSCAN),
   );
   const last = Math.min(
     rows.length,
-    Math.ceil((viewport.top + viewport.height) / ROW_HEIGHT) + OVERSCAN,
+    Math.ceil((viewport.top + viewport.height) / rowHeight) + OVERSCAN,
   );
   const visible = useMemo(() => rows.slice(first, last), [rows, first, last]);
   const wantsOlder =
@@ -525,8 +526,8 @@ export function History({
     paging.kind === "idle" &&
     !busy &&
     !hidden &&
-    rows.length * ROW_HEIGHT - (viewport.top + viewport.height) <
-      Math.max(viewport.height, PAGE_AHEAD);
+    rows.length * rowHeight - (viewport.top + viewport.height) <
+      Math.max(viewport.height, PAGE_AHEAD_ROWS * rowHeight);
   const loadOlder = useEffectEvent(onLoadOlder);
   useEffect(() => {
     if (wantsOlder) loadOlder();
@@ -628,7 +629,7 @@ export function History({
           style={
             {
               minWidth: layout.minWidth + 48,
-              "--history-row-height": `${ROW_HEIGHT}px`,
+              "--history-row-height": `${rowHeight}px`,
             } as CSSProperties
           }
           role="grid"
@@ -675,7 +676,7 @@ export function History({
           </thead>
           <tbody>
             {first > 0 && (
-              <tr aria-hidden="true" style={{ height: first * ROW_HEIGHT }} />
+              <tr aria-hidden="true" style={{ height: first * rowHeight }} />
             )}
             {visible.map((entry, offset) => {
               const row = graph.rows.get(entry.id);
@@ -837,7 +838,7 @@ export function History({
             {last < rows.length && (
               <tr
                 aria-hidden="true"
-                style={{ height: (rows.length - last) * ROW_HEIGHT }}
+                style={{ height: (rows.length - last) * rowHeight }}
               />
             )}
           </tbody>

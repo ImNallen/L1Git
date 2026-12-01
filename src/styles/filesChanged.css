@@ -283,7 +283,7 @@
   flex-shrink: 0;
 }
 .files-note {
-  font-family: "InterVariable", Inter, sans-serif;
+  font-family: var(--font-ui);
   white-space: normal;
   user-select: text;
 }
@@ -361,7 +361,7 @@
 .files-changed :is(.threads-elsewhere, .thread-chips) {
   --diffs-line-height: 20px;
   --diffs-gap-block: 8px;
-  font-family: "InterVariable", Inter, sans-serif;
+  font-family: var(--font-ui);
   font-size: 13px;
   line-height: normal;
   white-space: normal;
