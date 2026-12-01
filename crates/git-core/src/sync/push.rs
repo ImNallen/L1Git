@@ -523,12 +523,44 @@ fn ancestor(root: &Path, of: &Oid, tip: &Oid, reads: Deadline) -> Result<bool, R
     }
 }
 
+/// Whether `tip` is in the history of some entry of the branch's reflog. A
+/// branch without a reflog held nothing.
+fn held(
+    root: &Path,
+    branch: &BranchRef,
+    tip: &Oid,
+    reads: Deadline,
+) -> Result<bool, RepositoryError> {
+    let entries = git::read(
+        root,
+        &["rev-list", "--walk-reflogs", branch.as_str(), "--"],
+        reads,
+    )?;
+    let mut input = format!("{}\n", tip.as_str());
+    for entry in git::text(&entries).lines() {
+        input.push('^');
+        input.push_str(entry);
+        input.push('\n');
+    }
+    // Lists `tip` unless an entry reaches it.
+    let unreached = git::read_with_input(
+        root,
+        &["rev-list", "--ignore-missing", "--max-count=1", "--stdin"],
+        input.into_bytes(),
+        reads,
+    )?;
+    Ok(unreached.is_empty())
+}
+
 /// A lease when the branch was rewritten after the remote-tracking tip it
-/// follows: that tip is not in the branch, and the branch is not merely behind
-/// it. With no tracking tip, or tracking refs that disagree, the remote decides
-/// as before.
+/// follows: that tip is not in the branch, the branch is not merely behind it,
+/// and the branch once held it, as Git's `--force-if-includes` decides. A
+/// branch that diverged because someone else pushed never held that tip. With
+/// no tracking tip, or tracking refs that disagree, the remote decides as
+/// before.
 fn mode(
     root: &Path,
+    branch: &BranchRef,
     source: &Oid,
     targets: &[String],
     reads: Deadline,
@@ -545,6 +577,7 @@ fn mode(
     if tips.iter().any(|oid| oid != expected)
         || ancestor(root, expected, source, reads)?
         || ancestor(root, source, expected, reads)?
+        || !held(root, branch, expected, reads)?
     {
         return Ok(PushMode::FastForward);
     }
@@ -612,7 +645,7 @@ fn prepare_target(
     };
     // Publishing never replaces a branch someone else made.
     let mode = match purpose {
-        PushPurpose::Upstream => mode(root, &source, &targets, reads)?,
+        PushPurpose::Upstream => mode(root, &branch, &source, &targets, reads)?,
         PushPurpose::Publish => PushMode::FastForward,
     };
     let mirror_key = format!("remote.{remote}.mirror");

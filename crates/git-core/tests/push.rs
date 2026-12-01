@@ -567,6 +567,40 @@ fn a_rewritten_branch_replaces_the_remote_with_a_lease() {
 }
 
 #[test]
+fn an_amended_pushed_commit_replaces_the_remote_with_a_lease() {
+    let world = World::new();
+    let core = coordinator(&world);
+    let pushed = commit(&world.work, "f", "two\n", "two");
+    git(&world.work, &["push", "--quiet", "origin", "main"]);
+    fs::write(world.work.join("f"), "amended\n").unwrap();
+    git(
+        &world.work,
+        &["commit", "--quiet", "--all", "--amend", "--no-edit"],
+    );
+    assert_eq!(
+        lease(&intent(&core, world.path())),
+        (pushed.clone(), 0, vec![(pushed, "two".to_owned())])
+    );
+}
+
+#[test]
+fn a_branch_diverged_by_someone_elses_push_pushes_plainly() {
+    let world = World::new();
+    let core = coordinator(&world);
+    commit(&world.work, "f", "ours\n", "ours");
+    world.colleague_pushes("main", "colleague", "new\n");
+    git(&world.work, &["fetch", "--quiet", "origin"]);
+    let prepared = intent(&core, world.path());
+    assert_eq!(prepared.mode, PushMode::FastForward);
+    let before = refs(&world.remote);
+    assert!(matches!(
+        core.push(world.path(), &prepared).unwrap().outcome,
+        PushOutcome::Rejected { .. }
+    ));
+    assert_eq!(refs(&world.remote), before);
+}
+
+#[test]
 fn a_lease_changes_nothing_when_the_remote_moved_since_the_fetch() {
     let world = World::new();
     let core = coordinator(&world);
