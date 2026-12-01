@@ -1031,6 +1031,7 @@ it("shows the prepared push destination and keeps unavailable push visible but d
     destination: "refs/heads/release",
     endpoint: "https://example.test/project",
     tracksEndpoint: true,
+    mode: { kind: "fastForward" },
     fingerprint: "b".repeat(40),
   });
   const available = {

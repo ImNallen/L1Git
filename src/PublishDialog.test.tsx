@@ -43,6 +43,7 @@ const intent = pushIntentSchema.parse({
   destination: "refs/heads/release",
   endpoint: "Configured endpoint",
   tracksEndpoint: true,
+  mode: { kind: "fastForward" },
   fingerprint: "b".repeat(40),
 });
 const added: AddRemoteReport = {

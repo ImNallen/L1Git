@@ -390,6 +390,18 @@
   line-height: 1.8;
   color: var(--text-secondary);
 }
+.add-dialog p.dialog-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 18px;
+  color: var(--warning);
+}
+.dialog-warning svg {
+  flex-shrink: 0;
+  margin-top: 5px;
+  color: var(--warning-icon);
+}
 .dialog-paths li {
   overflow: hidden;
   text-overflow: ellipsis;

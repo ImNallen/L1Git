@@ -379,6 +379,8 @@ export function OpenPullPopover({
       return `${head.name} has new commits since the popover opened, so L1 Git pushed nothing. Close it and open it again.`;
     if (intent.remote !== remote || intent.destination !== destination)
       return `${head.name} would go to ${intent.remote}/${shortBranch(intent.destination)}, not ${remote}/${head.name}, so L1 Git pushed nothing.`;
+    if (intent.mode.kind === "lease")
+      return `${head.name} was rewritten since ${remote}/${head.name} was fetched, so L1 Git pushed nothing. Review it with Force push (with lease) first.`;
     if (!intent.tracksEndpoint)
       return `${remote} pushes to ${intent.endpoint}, not to where it fetches ${repositoryTitle(github)} from, so GitHub wouldn't have ${head.name} and L1 Git pushed nothing. Push it to ${repositoryTitle(github)} in Git first.`;
     const result = await push(root, intent);

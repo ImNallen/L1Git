@@ -496,6 +496,7 @@ export const readyPush = (): PushAvailability =>
       destination: "refs/heads/main",
       endpoint: "https://example.com/pin.git",
       tracksEndpoint: true,
+      mode: { kind: "fastForward" },
       fingerprint: "b".repeat(40),
     },
   });

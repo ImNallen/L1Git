@@ -188,6 +188,7 @@ it("sends the prepared push intent unchanged and validates strict push outcomes"
     destination: "refs/heads/reviewed",
     endpoint: "Local or unrecognized remote",
     tracksEndpoint: true,
+    mode: { kind: "fastForward" },
     fingerprint: "b".repeat(40),
   });
   const { preparePush, push } = await load(true);
@@ -229,6 +230,7 @@ it.each([true, false])(
       ...choice,
       endpoint: "/remote.git",
       tracksEndpoint: true,
+      mode: { kind: "fastForward" },
       fingerprint: "b".repeat(40),
     });
     const options = {
