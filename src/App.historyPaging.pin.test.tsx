@@ -180,6 +180,27 @@ it("Enter loads history through a match past the loaded commits and selects it",
   expect(selectedRow()).toMatch(/^Older 150,/);
 });
 
+it("Enter after a failed load through a match tries the load again", async () => {
+  const app = await mountApp({ world: longHistory });
+  const input = get("textbox", "Search history");
+  await app.type(input, "Older 1500");
+  expect(searchCount()).toBe("1 match");
+  const restore = app.bridge.fail(
+    "snapshot",
+    { kind: "timedOut", message: "Reading pin took too long." },
+    PIN,
+  );
+  await app.press("Enter", { target: input });
+  expect(get("alert").textContent).toBe("Could not load older commits.Retry");
+  expect(rowCount()).toBe(1_000);
+
+  restore();
+  await app.press("Enter", { target: input });
+  expect(rowCount()).toBe(2_000);
+  expect(selectedRow()).toMatch(/^Older 1500,/);
+  expect(searchCount()).toBe("1 of 1");
+});
+
 it("a reread after the whole history loaded still reaches its first commit", async () => {
   const app = await mountApp({ world: longHistory });
   await app.click(get("button", "Load older commits"));

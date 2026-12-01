@@ -117,8 +117,12 @@ export type HistoryHandle = {
 };
 
 type Search = { root: RepositoryRoot; query: string };
-/** A step to a match that waits for history to load through it. */
-type Jump = Search & { match: HistoryMatch; by: 1 | -1 };
+/**
+ * A step to a match that waits for history to load through it. `loading`
+ * is set once this step asked for the load, so a later step retries a
+ * load that failed.
+ */
+type Jump = Search & { match: HistoryMatch; by: 1 | -1; loading: boolean };
 
 type Props = {
   ref?: Ref<HistoryHandle>;
@@ -487,7 +491,7 @@ export function History({
   function stepFrom(from: number | null, by: 1 | -1) {
     const match = nextMatch(matches, from, by);
     if (match !== null && !loadedAt.has(match.oid)) {
-      setJump({ root: snapshot.root, query, match, by });
+      setJump({ root: snapshot.root, query, match, by, loading: false });
       return;
     }
     setJump(null);
@@ -507,9 +511,13 @@ export function History({
       snapshot.historyTruncated &&
       snapshot.commits.length <= match.position
     ) {
-      if (paging.kind === "failed") setJump(null);
-      else if (paging.kind === "idle" && !busy)
+      // Its load ended, failed or short of the match, so the step is over.
+      if (jump.loading) {
+        if (paging.kind !== "loading") setJump(null);
+      } else if (paging.kind !== "loading" && !busy) {
+        setJump({ ...jump, loading: true });
         onLoadThrough(match.position + 1);
+      }
       return;
     }
     setJump(null);
