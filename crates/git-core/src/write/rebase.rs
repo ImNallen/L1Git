@@ -109,6 +109,23 @@ pub enum RebaseOnto {
     Branch { reference: String, oid: Oid },
 }
 
+/// Reads `Operation::Rebase`'s `onto`, which undo entries from before rebasing onto
+/// a chosen branch hold as the bare upstream ref.
+pub(super) fn onto<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RebaseOnto, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Upstream(RemoteRef),
+        Tagged(RebaseOnto),
+    }
+    Ok(match Wire::deserialize(deserializer)? {
+        Wire::Upstream(reference) => RebaseOnto::Upstream { reference },
+        Wire::Tagged(onto) => onto,
+    })
+}
+
 impl RebaseOnto {
     /// How a refusal names the command.
     const fn who(&self) -> &'static str {

@@ -213,7 +213,11 @@ pub enum Operation {
     /// it answers `rebaseStopped` with no entry, and `mergeState` then reads
     /// `rebase`. Any other stop is aborted, so nothing changes. Undo puts the old
     /// tip back.
-    Rebase { branch: BranchRef, onto: RebaseOnto },
+    Rebase {
+        branch: BranchRef,
+        #[serde(deserialize_with = "rebase::onto")]
+        onto: RebaseOnto,
+    },
     /// Commits the resolved step of the rebase Git holds in progress and goes on,
     /// with `git rebase --continue`, the user's hooks, and signing. The step keeps
     /// its message. `staged` and `tree` are what `mergeState` showed. A rebase this

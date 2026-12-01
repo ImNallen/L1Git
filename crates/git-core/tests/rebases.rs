@@ -906,7 +906,7 @@ impl World {
 }
 
 #[test]
-fn pull_rebase_sends_its_upstream_as_the_upstream_variant() {
+fn pull_rebase_reads_its_upstream_tagged_or_as_a_bare_ref() {
     let operation: Operation = serde_json::from_value(serde_json::json!({
         "kind": "rebase",
         "branch": "refs/heads/main",
@@ -922,15 +922,35 @@ fn pull_rebase_sends_its_upstream_as_the_upstream_variant() {
             },
         }
     );
-    assert!(
+    assert_eq!(
         serde_json::from_value::<Operation>(serde_json::json!({
             "kind": "rebase",
             "branch": "refs/heads/main",
             "onto": "refs/remotes/origin/main",
         }))
-        .is_err(),
-        "a bare ref is no longer a rebase target"
+        .unwrap(),
+        operation,
+        "undo entries from before rebasing onto a branch name the upstream bare"
     );
+    assert_eq!(
+        serde_json::to_value(&operation).unwrap()["onto"],
+        serde_json::json!({ "kind": "upstream", "reference": "refs/remotes/origin/main" }),
+        "it is written tagged"
+    );
+    for onto in [
+        serde_json::json!("refs/heads/main"),
+        serde_json::json!({ "kind": "upstream", "reference": "refs/remotes/origin/main", "oid": "0" }),
+    ] {
+        assert!(
+            serde_json::from_value::<Operation>(serde_json::json!({
+                "kind": "rebase",
+                "branch": "refs/heads/main",
+                "onto": onto,
+            }))
+            .is_err(),
+            "{onto}"
+        );
+    }
 }
 
 #[test]
