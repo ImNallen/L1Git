@@ -4267,6 +4267,86 @@ describe("a cherry-pick or revert", () => {
   }, 30_000);
 });
 
+describe("a rebase onto a branch", () => {
+  it("takes the app's review through the real bridge to one clean Undo", async () => {
+    const repositories = await import("./repositories");
+    const { describe: describeOperation } = await import("./domain/operations");
+    const { refSchema, rootSchema } = await import("./domain/repository");
+    const directory = join(fixture.root, "rebase onto");
+    mkdirSync(directory);
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", directory, ...args], {
+        encoding: "utf8",
+        env: Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([key]) => !key.startsWith("GIT_"),
+          ),
+        ),
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+    git("init", "-b", "main");
+    for (const [key, value] of [
+      ["user.name", "Rebase bridge"],
+      ["user.email", "rebase@example.test"],
+      ["commit.gpgSign", "false"],
+      ["core.hooksPath", "/dev/null"],
+      ["gc.auto", "0"],
+    ] as const)
+      git("config", key, value);
+    const commit = (file: string, message: string) => {
+      writeFileSync(join(directory, file), `${message}\n`);
+      git("add", "-A");
+      git("commit", "-m", message);
+      return git("rev-parse", "HEAD");
+    };
+    commit("base.txt", "base");
+    git("switch", "-c", "side");
+    const side = commit("side.txt", "side");
+    git("switch", "main");
+    const before = commit("main.txt", "main");
+    const path = rootSchema.parse(directory);
+    const fetched = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: unknown, init?: RequestInit) =>
+      input === "/api/run"
+        ? post(JSON.parse(String(init?.body)))
+        : fetched(input as RequestInfo, init),
+    );
+    try {
+      const review = await repositories.rebaseReview(
+        path,
+        refSchema.parse("refs/heads/side"),
+      );
+      expect(review).toMatchObject({
+        branch: { reference: "refs/heads/main", oid: before },
+        onto: { reference: "refs/heads/side", oid: side },
+        commits: 1,
+        prediction: { kind: "clean" },
+        published: false,
+      });
+      const applied = await repositories.write(
+        path,
+        {
+          kind: "rebase",
+          branch: review.branch.reference,
+          onto: { kind: "branch", ...review.onto },
+        },
+        { head: { kind: "attached", ...review.branch } },
+      );
+      expect(git("rev-parse", "HEAD^")).toBe(side);
+      const { undo } = await repositories.undoHistory(path);
+      expect(undo?.id).toBe(applied.id);
+      if (!undo) throw new Error("no undo entry");
+      expect(describeOperation(undo.operation)).toBe("Rebase main onto side");
+
+      await repositories.undo(path, undo.id);
+      expect(git("rev-parse", "HEAD")).toBe(before);
+      expect(git("status", "--porcelain")).toBe("");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 30_000);
+});
+
 describe("real Rust host contract", () => {
   const token = "gho_integration";
   const questionSchema = z.object({

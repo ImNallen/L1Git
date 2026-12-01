@@ -235,11 +235,25 @@ group("describe", () => {
         {
           kind: "rebase",
           branch: localRefSchema.parse("refs/heads/main"),
-          onto: refSchema.parse("refs/remotes/origin/main"),
+          onto: {
+            kind: "upstream",
+            reference: refSchema.parse("refs/remotes/origin/main"),
+          },
         } as Operation,
         "past",
       ),
     ).toBe("Rebased main onto origin/main");
+    expect(
+      describe({
+        kind: "rebase",
+        branch: localRefSchema.parse("refs/heads/feature"),
+        onto: {
+          kind: "branch",
+          reference: refSchema.parse("refs/heads/main"),
+          oid: oidSchema.parse("a".repeat(40)),
+        },
+      }),
+    ).toBe("Rebase feature onto main");
     expect(describe({ kind: "stageFiles", entries: [unmerged] }, "past")).toBe(
       "Marked clash.txt resolved",
     );

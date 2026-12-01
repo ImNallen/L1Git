@@ -1,8 +1,8 @@
 use super::{
-    Applied, Change, Direction, Expect, Operation, RebaseTxn, ReplayOf, Repo, Writing, entry_path,
-    merge,
+    Applied, BranchTip, Change, Direction, Expect, MergePrediction, MergeSource, Operation,
+    RebaseTxn, ReplayOf, Repo, Writing, commit, entry_path, merge,
     refs::{self, Files, RefChange},
-    replay::{self, Paths, Resolution},
+    replay::{self, Paths, Picked, Resolution},
     store::{self, EntryObjects, Objects, Recorded},
     txn::Runner,
 };
@@ -17,7 +17,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
-const WHO: &str = "Pull (Rebase)";
 const STEPPING: &str = "This rebase";
 /// How a sentence names it, as `replay::known_footprint` asks.
 const NAME: &str = "the rebase";
@@ -93,6 +92,146 @@ impl RebaseOf {
     }
 }
 
+/// What a rebase replays the checked-out branch onto. The variant decides only what
+/// makes the request stale and how a refusal names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum RebaseOnto {
+    /// Pull (Rebase). Refuses as stale unless `reference` is still the upstream.
+    Upstream { reference: RemoteRef },
+    /// A reviewed local or remote-tracking branch. Refuses as stale unless
+    /// `reference` still points at `oid`, the commit the review showed.
+    Branch { reference: String, oid: Oid },
+}
+
+/// Reads `Operation::Rebase`'s `onto`, which undo entries from before rebasing onto
+/// a chosen branch hold as the bare upstream ref.
+pub(super) fn onto<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RebaseOnto, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Upstream(RemoteRef),
+        Tagged(RebaseOnto),
+    }
+    Ok(match Wire::deserialize(deserializer)? {
+        Wire::Upstream(reference) => RebaseOnto::Upstream { reference },
+        Wire::Tagged(onto) => onto,
+    })
+}
+
+impl RebaseOnto {
+    /// How a refusal names the command.
+    const fn who(&self) -> &'static str {
+        match self {
+            Self::Upstream { .. } => "Pull (Rebase)",
+            Self::Branch { .. } => "Rebase",
+        }
+    }
+
+    fn reference(&self) -> &str {
+        match self {
+            Self::Upstream { reference } => reference.as_str(),
+            Self::Branch { reference, .. } => reference,
+        }
+    }
+
+    /// The commit to replay onto, once the request still holds.
+    fn target(
+        &self,
+        repo: &Repo,
+        branch: &BranchRef,
+        deadline: WriteDeadline,
+    ) -> Result<Oid, RepositoryError> {
+        match self {
+            Self::Upstream { reference } => {
+                let upstream = git::read(
+                    &repo.root,
+                    &["for-each-ref", "--format=%(upstream)", branch.as_str()],
+                    deadline.reads(),
+                )?;
+                if git::line(&upstream) != reference.as_str() {
+                    return Err(RepositoryError::stale(
+                        StaleReason::BranchChanged,
+                        format!(
+                            "The upstream of {} changed since L1 Git read it, so nothing changed. Refresh and pull again.",
+                            branch.name()
+                        ),
+                    ));
+                }
+                commit_of(repo, reference.as_str(), deadline)
+            }
+            Self::Branch { reference, oid } => {
+                onto_branch(repo, branch, reference, deadline)?;
+                if commit::resolve(repo, deadline, reference)?.as_ref() != Some(oid) {
+                    return Err(RepositoryError::stale(
+                        StaleReason::BranchChanged,
+                        format!(
+                            "{} moved since L1 Git showed the rebase, so nothing changed. Review it again.",
+                            short(reference)
+                        ),
+                    ));
+                }
+                Ok(oid.clone())
+            }
+        }
+    }
+}
+
+fn short(reference: &str) -> &str {
+    reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("refs/remotes/"))
+        .unwrap_or(reference)
+}
+
+/// Refuses what a branch rebase cannot take: `branch` itself, or anything but an
+/// exact local or remote-tracking branch.
+fn onto_branch(
+    repo: &Repo,
+    branch: &BranchRef,
+    reference: &str,
+    deadline: WriteDeadline,
+) -> Result<(), RepositoryError> {
+    if reference == branch.as_str() {
+        return Err(merge::refused(format!(
+            "Select a branch other than {} to rebase it onto.",
+            branch.name()
+        )));
+    }
+    if !merge::exact_branch(repo, reference, deadline)? {
+        return Err(merge::refused(
+            "Select an existing local or remote-tracking branch to rebase onto, by its full ref name.",
+        ));
+    }
+    Ok(())
+}
+
+/// What rebasing the checked-out branch onto a selected branch would do. Refuses
+/// what `apply` refuses before Git runs, except a worktree that is not clean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebaseReview {
+    pub root: String,
+    /// The checked-out branch and its tip.
+    pub branch: BranchTip,
+    pub onto: MergeSource,
+    /// The commits Git replays: those in `onto..branch` that are not merges and
+    /// whose change `onto` does not already hold.
+    pub commits: u32,
+    /// `None` when `merge-tree` cannot simulate a step.
+    pub prediction: Option<MergePrediction>,
+    /// The branch has an upstream whose tip the rebased branch leaves behind, so
+    /// pushing it afterwards replaces commits on the remote.
+    pub published: bool,
+}
+
 /// `change.json` exists from before Git runs, so a crash can never leave a
 /// pending entry with no recorded change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,16 +254,16 @@ impl RebaseChange {
     }
 }
 
-/// Replays the commits of the checked-out `branch` onto what `onto` names now,
-/// as `git pull --rebase` does. A rebase that stops where L1 Git can continue it
-/// stays in progress and answers `rebaseStopped`, with no entry: whichever
-/// Continue or Skip ends it records one. Any other stop is aborted, so nothing
-/// changes.
+/// Replays the commits of the checked-out `branch` onto what `onto` names, as
+/// `git pull --rebase` or `git rebase <branch>` does. A rebase that stops where
+/// L1 Git can continue it stays in progress and answers `rebaseStopped`, with no
+/// entry: whichever Continue or Skip ends it records one. Any other stop is
+/// aborted, so nothing changes.
 pub(super) fn apply(
     writing: &Writing<'_>,
     expect: &Expect,
     branch: &BranchRef,
-    onto: &RemoteRef,
+    onto: &RebaseOnto,
 ) -> Result<Applied, RepositoryError> {
     let &Writing {
         repo,
@@ -150,11 +289,16 @@ pub(super) fn apply(
     };
     if let Some(running) = sync::in_progress(&repo.root, deadline.reads())?.first() {
         return Err(merge::refused(format!(
-            "{} is in progress in this worktree. Finish or abort it before you pull.",
-            refs::capitalized(running.name())
+            "{} is in progress in this worktree. Finish or abort it before you {}.",
+            refs::capitalized(running.name()),
+            match onto {
+                RebaseOnto::Upstream { .. } => "pull",
+                RebaseOnto::Branch { .. } => "rebase",
+            }
         )));
     }
-    merge::safe_index_for(repo, WHO, deadline)?;
+    let who = onto.who();
+    merge::safe_index_for(repo, who, deadline)?;
     let (entries, _) = status::entries(&repo.root, Untracked::No, deadline.reads())?;
     if !entries.is_empty() {
         return Err(merge::refused(format!(
@@ -166,32 +310,12 @@ pub(super) fn apply(
                 .join(", ")
         )));
     }
-    let upstream = git::read(
-        &repo.root,
-        &["for-each-ref", "--format=%(upstream)", branch.as_str()],
-        deadline.reads(),
-    )?;
-    if git::line(&upstream) != onto.as_str() {
-        return Err(RepositoryError::stale(
-            StaleReason::BranchChanged,
-            format!(
-                "The upstream of {} changed since L1 Git read it, so nothing changed. Refresh and pull again.",
-                branch.name()
-            ),
-        ));
-    }
-    let target = commit_of(repo, onto.as_str(), deadline)?;
+    let target = onto.target(repo, branch, deadline)?;
     if ancestor(repo, &target, &before, deadline)? {
-        return Err(RepositoryError::new(
-            ErrorKind::UnchangedPath,
-            format!(
-                "{} already contains {}, so there is nothing to rebase.",
-                branch.name(),
-                onto.as_str().trim_start_matches("refs/remotes/")
-            ),
-        ));
+        return Err(contained(branch, onto.reference()));
     }
-    let collisions = written(repo, &before, &target, deadline)?.colliding(repo, WHO, deadline)?;
+    let collisions =
+        written(repo, who, &before, &target, deadline)?.colliding(repo, who, deadline)?;
     if !collisions.is_empty() {
         return Err(merge::refused(format!(
             "Preserve these untracked or ignored files first, because the rebase would write to their paths: {}.",
@@ -213,12 +337,108 @@ pub(super) fn apply(
             land(recorded, txn.runner(), &head, &target)?;
             Ok(applied)
         }
-        Some(_) => Err(stopped(repo, &txn, &head, &wrote).unwrap_or_else(|error| error)),
+        Some(_) => Err(stopped(repo, &txn, &head, &wrote, onto).unwrap_or_else(|error| error)),
         // A killed Git may have finished. The next request settles from Git's state.
         None => {
             recorded.stay_pending();
-            Err(stopped(repo, &txn, &head, &wrote).unwrap_or_else(|error| error))
+            Err(stopped(repo, &txn, &head, &wrote, onto).unwrap_or_else(|error| error))
         }
+    }
+}
+
+fn contained(branch: &BranchRef, onto: &str) -> RepositoryError {
+    RepositoryError::new(
+        ErrorKind::UnchangedPath,
+        format!(
+            "{} already contains {}, so there is nothing to rebase.",
+            branch.name(),
+            short(onto)
+        ),
+    )
+}
+
+/// Reads what rebasing the checked-out branch onto `reference` would do. Changes
+/// nothing but `merge-tree`'s loose objects.
+pub(super) fn review(
+    repo: &Repo,
+    reference: &str,
+    deadline: WriteDeadline,
+) -> Result<RebaseReview, RepositoryError> {
+    let Head::Attached {
+        reference: head,
+        oid,
+    } = repo.head(deadline)?
+    else {
+        return Err(merge::refused(
+            "Rebase needs a checked-out local branch with an existing commit.",
+        ));
+    };
+    let branch = BranchRef::try_from(head).map_err(|_| git::malformed())?;
+    let before = Oid::try_from(oid).map_err(|_| git::malformed())?;
+    onto_branch(repo, &branch, reference, deadline)?;
+    let target = commit_of(repo, reference, deadline)?;
+    if ancestor(repo, &target, &before, deadline)? {
+        return Err(contained(&branch, reference));
+    }
+    let picks = oids(
+        repo,
+        &[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            "--no-merges",
+            "--cherry-pick",
+            "--right-only",
+            &format!("{}...{}", target.as_str(), before.as_str()),
+        ],
+        deadline,
+    )?;
+    let prediction = ahead(repo, "Rebase", &target, &picks, deadline)?
+        .conflicts
+        .map(|paths| {
+            if paths.is_empty() {
+                MergePrediction::Clean
+            } else {
+                MergePrediction::Conflict {
+                    paths: paths.into_iter().collect(),
+                }
+            }
+        });
+    Ok(RebaseReview {
+        root: repo.root(),
+        published: left_behind(repo, &branch, &target, deadline)?,
+        branch: BranchTip {
+            reference: branch,
+            oid: before,
+        },
+        onto: MergeSource {
+            reference: reference.to_owned(),
+            oid: target,
+        },
+        commits: u32::try_from(picks.len()).unwrap_or(u32::MAX),
+        prediction,
+    })
+}
+
+/// `branch` has an upstream whose tip is not in `onto`, so the rebased branch,
+/// which is `onto` and new commits, no longer reaches it.
+fn left_behind(
+    repo: &Repo,
+    branch: &BranchRef,
+    onto: &Oid,
+    deadline: WriteDeadline,
+) -> Result<bool, RepositoryError> {
+    let upstream = git::line(&git::read(
+        &repo.root,
+        &["for-each-ref", "--format=%(upstream)", branch.as_str()],
+        deadline.reads(),
+    )?);
+    if upstream.is_empty() {
+        return Ok(false);
+    }
+    match commit::resolve(repo, deadline, &upstream)? {
+        Some(tip) => Ok(!ancestor(repo, &tip, onto, deadline)?),
+        None => Ok(false),
     }
 }
 
@@ -236,10 +456,11 @@ fn commit_of(repo: &Repo, name: &str, deadline: WriteDeadline) -> Result<Oid, Re
     Oid::try_from(git::line(&output))
 }
 
-/// Every path Pull (Rebase) may write: Git checks out `onto`, then picks each
-/// local commit onto it.
+/// Every path a rebase may write: Git checks out `onto`, then picks each local
+/// commit onto it.
 fn written(
     repo: &Repo,
+    who: &str,
     before: &Oid,
     onto: &Oid,
     deadline: WriteDeadline,
@@ -255,10 +476,10 @@ fn written(
         ],
         deadline,
     )?;
-    let mut ahead = ahead(repo, WHO, onto, &picks, deadline)?;
+    let mut ahead = ahead(repo, who, onto, &picks, deadline)?;
     ahead.paths.extend(merge::names(
         repo,
-        WHO,
+        who,
         &[
             "diff",
             "--name-only",
@@ -287,6 +508,8 @@ struct Ahead {
     /// For a step `merge-tree` cannot simulate: a path ending in one of these, in
     /// whichever directory a directory rename moves it to.
     tails: Vec<String>,
+    /// The paths any step stops on, or `None` once a step cannot be simulated.
+    conflicts: Option<BTreeSet<String>>,
 }
 
 impl Ahead {
@@ -315,16 +538,28 @@ fn ahead(
     picks: &[Oid],
     deadline: WriteDeadline,
 ) -> Result<Ahead, RepositoryError> {
-    let mut ahead = Ahead::default();
+    let mut ahead = Ahead {
+        conflicts: Some(BTreeSet::new()),
+        ..Ahead::default()
+    };
     let (mut head, mut simulating) = (from.clone(), true);
     for commit in picks {
         if simulating {
-            if let Some((tree, written)) = replay::pick_onto(repo, commit, &head, deadline)? {
+            if let Some(Picked {
+                tree,
+                written,
+                conflicted,
+            }) = replay::pick_onto(repo, commit, &head, deadline)?
+            {
                 ahead.paths.extend(written);
+                if let Some(conflicts) = &mut ahead.conflicts {
+                    conflicts.extend(conflicted);
+                }
                 head = tree;
                 continue;
             }
             simulating = false;
+            ahead.conflicts = None;
         }
         unsimulated(repo, who, commit, &head, &mut ahead, deadline)?;
     }
@@ -472,6 +707,7 @@ fn stopped(
     txn: &RebaseTxn<'_>,
     head: &Head,
     wrote: &Wrote,
+    onto: &RebaseOnto,
 ) -> Result<RepositoryError, RepositoryError> {
     let deadline = txn.runner().deadline();
     let said = stderr::summarize(wrote.stderr());
@@ -513,8 +749,14 @@ fn stopped(
         RepositoryError::new(
             ErrorKind::Conflict,
             format!(
-                "The rebase stopped on conflicts in {}, so L1 Git aborted it and nothing changed. Use Pull (Fast-forward if possible) to merge instead.",
-                conflicts.join(", ")
+                "The rebase stopped on conflicts in {}, so L1 Git aborted it and nothing changed. {}",
+                conflicts.join(", "),
+                match onto {
+                    RebaseOnto::Upstream { .. } =>
+                        "Use Pull (Fast-forward if possible) to merge instead.".to_owned(),
+                    RebaseOnto::Branch { reference, .. } =>
+                        format!("Merge {} instead.", short(reference)),
+                }
             ),
         )
     })

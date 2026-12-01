@@ -27,7 +27,7 @@ mod txn;
 mod worktrees;
 
 use crate::{
-    BranchRef, Coordinator, Head, Oid, RemoteRef, RepositoryError, StagedStamp, StatusEntry,
+    BranchRef, Coordinator, Head, Oid, RepositoryError, StagedStamp, StatusEntry,
     git::{LocalWrite, WriteDeadline},
 };
 pub(crate) use branches::merged_within;
@@ -45,7 +45,7 @@ pub use partial::{LinePick, LineSide};
 pub use pull_request::{
     Changes, CheckedOut, HeadFrom, NoPush, Plan, PullCheckout, PullHead, PullKey, Pushes, Relation,
 };
-pub use rebase::{RebaseOf, RebaseProgress};
+pub use rebase::{RebaseOf, RebaseOnto, RebaseProgress, RebaseReview};
 pub use replay::{ReplayKind, ReplayOf, ReplayPrediction, ReplayProgress, ReplayReview};
 use repo::Repo;
 pub(crate) use resolution::conflict_file_within;
@@ -208,12 +208,16 @@ pub enum Operation {
         message: String,
     },
     /// Rebases the checked-out `branch` onto the commit `onto` names, its
-    /// upstream, with Git's merge backend, the user's hooks, and signing. A
-    /// clean worktree is required. A rebase that stops where L1 Git can continue
+    /// upstream or a reviewed branch, with Git's merge backend, the user's hooks,
+    /// and signing. A clean worktree is required. A rebase that stops where L1 Git can continue
     /// it answers `rebaseStopped` with no entry, and `mergeState` then reads
     /// `rebase`. Any other stop is aborted, so nothing changes. Undo puts the old
     /// tip back.
-    Rebase { branch: BranchRef, onto: RemoteRef },
+    Rebase {
+        branch: BranchRef,
+        #[serde(deserialize_with = "rebase::onto")]
+        onto: RebaseOnto,
+    },
     /// Commits the resolved step of the rebase Git holds in progress and goes on,
     /// with `git rebase --continue`, the user's hooks, and signing. The step keeps
     /// its message. `staged` and `tree` are what `mergeState` showed. A rebase this

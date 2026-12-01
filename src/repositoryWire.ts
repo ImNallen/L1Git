@@ -4,6 +4,7 @@ import {
   mergeStateSchema,
   mergeReportSchema,
   operationProbeSchema,
+  rebaseReviewSchema,
 } from "./domain/merge";
 import type { MergeAction } from "./domain/merge";
 import { send } from "./transport";
@@ -56,6 +57,7 @@ import type {
   BranchTip,
   EntryId,
   Expect,
+  FullRef,
   GitHubRepository,
   Head,
   Oid,
@@ -75,6 +77,7 @@ type RepositoryRequest =
   | { op: "merge"; path: RepositoryRoot; action: MergeAction }
   | { op: "replayReview"; path: RepositoryRoot; of: ReplayOf }
   | { op: "replayAbort"; path: RepositoryRoot; of: ReplayOf; head: Head }
+  | { op: "rebaseReview"; path: RepositoryRoot; reference: FullRef }
   | { op: "rebaseAbort"; path: RepositoryRoot; of: RebaseOf; head: Head }
   | { op: "snapshot"; path: string; history: number }
   | { op: "refs"; path: RepositoryRoot }
@@ -172,6 +175,7 @@ const responseSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("merge"), data: mergeReportSchema }),
   z.object({ op: z.literal("replayReview"), data: replayReviewSchema }),
   z.object({ op: z.literal("replayAbort"), data: mergeStateSchema }),
+  z.object({ op: z.literal("rebaseReview"), data: rebaseReviewSchema }),
   z.object({ op: z.literal("rebaseAbort"), data: mergeStateSchema }),
   z.object({ op: z.literal("snapshot"), data: snapshotSchema }),
   z.object({ op: z.literal("refs"), data: refsSchema }),

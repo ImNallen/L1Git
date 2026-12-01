@@ -39,6 +39,14 @@ export const mergeReviewSchema = z.strictObject({
   plan: z.enum(["upToDate", "fastForward", "mergeCommit"]),
   prediction: mergePredictionSchema.nullable().default(null),
 });
+export const rebaseReviewSchema = z.strictObject({
+  root: rootSchema,
+  branch: branchTipSchema,
+  onto: z.strictObject({ reference: refSchema, oid: oidSchema }),
+  commits: z.number().int().nonnegative(),
+  prediction: mergePredictionSchema.nullable(),
+  published: z.boolean(),
+});
 const mergeSessionSchema = z.strictObject({
   id: entryIdSchema,
   review: mergeReviewSchema,
@@ -152,6 +160,7 @@ export const mergeReportSchema = z.strictObject({
 });
 export type MergeSelection = z.infer<typeof mergeSelectionSchema>;
 export type MergeReview = z.infer<typeof mergeReviewSchema>;
+export type RebaseReview = z.infer<typeof rebaseReviewSchema>;
 export type MergeState = z.infer<typeof mergeStateSchema>;
 export type MergeAction = z.infer<typeof mergeActionSchema>;
 export type MergeReport = z.infer<typeof mergeReportSchema>;

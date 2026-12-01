@@ -17,6 +17,7 @@ import {
   Focus,
   FolderGit2,
   FolderMinus,
+  GitBranch,
   GitBranchPlus,
   GitPullRequestArrow,
   PencilLine,
@@ -370,6 +371,17 @@ export function RepositoryTree({
             merge.disabled
               ? "Select an attached working copy with no active operation and wait for pending work to finish."
               : null,
+          )}
+        {merge?.root === root &&
+          write(
+            GitBranch,
+            `Rebase ${merge.current ?? "current branch"} onto ${branch.name}…`,
+            () => merge.onRebase(branch),
+            merge.disabled
+              ? "Select an attached working copy with no active operation and wait for pending work to finish."
+              : branch.kind === "local" && branch.name === merge.current
+                ? "This is the current branch."
+                : null,
           )}
         {write(GitBranchPlus, "New branch…", asking(asks.create), elsewhere)}
         {write(PencilLine, "Rename…", asking(asks.rename), elsewhere)}

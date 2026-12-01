@@ -16,7 +16,7 @@ use crate::{
 };
 use message::{comment_string, cut_conflicts_block};
 use serde::{Deserialize, Serialize};
-pub(super) use simulate::{Paths, paths, pick_onto, simulate};
+pub(super) use simulate::{Paths, Picked, paths, pick_onto, simulate};
 use simulate::{footprint, real_names};
 use std::{
     collections::BTreeSet,

@@ -1,7 +1,8 @@
 use l1_git_core::{
     Advance, AdvanceOutcome, Blocker, BranchRef, BranchRole, BranchState, BranchStatus,
     Coordinator, ErrorKind, Expect, FetchBranch, FetchFailure, FetchMode, FetchOutcome, Limits,
-    Oid, Operation, RemoteFetch, RemoteRef, RepositoryOverview, SkipReason, worktree_status,
+    Oid, Operation, RebaseOnto, RemoteFetch, RemoteRef, RepositoryOverview, SkipReason,
+    worktree_status,
 };
 use std::{
     fs,
@@ -1802,7 +1803,9 @@ fn rebase_main(
         world.path(),
         &Operation::Rebase {
             branch: branch_ref("main"),
-            onto: RemoteRef::try_from(upstream("main")).unwrap(),
+            onto: RebaseOnto::Upstream {
+                reference: RemoteRef::try_from(upstream("main")).unwrap(),
+            },
         },
         &Expect { head: status.head },
     )
@@ -1862,6 +1865,53 @@ fn a_pull_rebase_replays_local_commits_onto_the_upstream_and_undoes() {
     assert_eq!(git(&world.work, &["status", "--porcelain"]), "");
     coordinator.redo(world.path(), applied.id).unwrap();
     assert_eq!(git(&world.work, &["rev-parse", "HEAD"]), rebased);
+    assert_eq!(git(&world.work, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_pull_rebase_journaled_with_a_bare_upstream_still_reads_and_undoes() {
+    let world = World::new();
+    let coordinator = coordinator(&world);
+    world.colleague_pushes("main", "g", "colleague\n");
+    let ours = commit(&world.work, "h", "mine\n", "local work");
+    coordinator
+        .overview(world.path(), fetch_local("main"))
+        .unwrap();
+    let applied = rebase_main(&coordinator, &world).unwrap();
+
+    // A released build wrote `onto` as the bare upstream ref.
+    let store = fs::read_dir(world.undo())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let journal = store
+        .join("entries")
+        .join(applied.id.to_string())
+        .join("applied.json");
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    entry["operation"]["onto"] = upstream("main").into();
+    fs::write(&journal, serde_json::to_vec(&entry).unwrap()).unwrap();
+
+    let undo = coordinator
+        .undo_history(world.path())
+        .unwrap()
+        .undo
+        .unwrap();
+    assert_eq!(undo.id, applied.id);
+    assert_eq!(
+        undo.operation,
+        Operation::Rebase {
+            branch: branch_ref("main"),
+            onto: RebaseOnto::Upstream {
+                reference: RemoteRef::try_from(upstream("main")).unwrap(),
+            },
+        }
+    );
+    coordinator.undo(world.path(), applied.id).unwrap();
+    assert_eq!(git(&world.work, &["rev-parse", "HEAD"]), ours);
     assert_eq!(git(&world.work, &["status", "--porcelain"]), "");
 }
 

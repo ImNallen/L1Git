@@ -477,6 +477,15 @@ const rebaseOfSchema = z.strictObject({
   origHead: oidSchema,
   step: oidSchema,
 });
+/** Pull (Rebase) names the upstream. A reviewed rebase names the branch and the commit the review showed. */
+const rebaseOntoSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("upstream"), reference: remoteRefSchema }),
+  z.strictObject({
+    kind: z.literal("branch"),
+    reference: refSchema,
+    oid: oidSchema,
+  }),
+]);
 const replayPredictionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("clean"), tree: oidSchema }),
   z.strictObject({ kind: z.literal("conflict"), paths: z.array(z.string()) }),
@@ -575,7 +584,7 @@ const otherOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("rebase"),
     branch: localRefSchema,
-    onto: remoteRefSchema,
+    onto: rebaseOntoSchema,
   }),
   z.strictObject({
     kind: z.literal("continueRebase"),

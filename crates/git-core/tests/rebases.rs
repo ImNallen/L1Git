@@ -2,8 +2,9 @@
 
 use l1_git_core::{
     Applied, BranchRef, BranchTip, Coordinator, ErrorKind, Expect, Head, Limits, MergeAttention,
-    MergeState, Oid, Operation, OperationProbe, RebaseOf, RebaseProgress, RemoteRef,
-    RepositoryError, Request, Response, StaleReason, run, worktree_status,
+    MergePrediction, MergeSource, MergeState, Oid, Operation, OperationProbe, RebaseOf, RebaseOnto,
+    RebaseProgress, RebaseReview, RemoteRef, RepositoryError, Request, Response, StaleReason, run,
+    worktree_status,
 };
 use std::{
     fs,
@@ -199,7 +200,9 @@ impl World {
             self.path(),
             &Operation::Rebase {
                 branch: branch("main"),
-                onto: RemoteRef::try_from("refs/remotes/origin/main".to_owned()).unwrap(),
+                onto: RebaseOnto::Upstream {
+                    reference: RemoteRef::try_from("refs/remotes/origin/main".to_owned()).unwrap(),
+                },
             },
             &Expect { head: status.head },
         )
@@ -857,4 +860,257 @@ fn a_rebase_with_more_than_picks_stays_external() {
     );
     assert!(!stopped.status.success() || world.rebasing());
     world.assert_external("an interactive edit stays in the terminal");
+}
+
+impl World {
+    /// `side` holds `base` and one commit that adds `s`, which every local commit
+    /// applies onto cleanly. Also pushed, so `origin/side` names it too.
+    fn side(&self) -> String {
+        self.git(&["switch", "--quiet", "-c", "side", "main~3"]);
+        self.put("s", "s side\n");
+        let side = self.commit_all("side s");
+        self.git(&["push", "--quiet", "origin", "side"]);
+        self.git(&["switch", "--quiet", "main"]);
+        side
+    }
+
+    fn review(&self, reference: &str) -> Result<RebaseReview, RepositoryError> {
+        let request = serde_json::json!({
+            "op": "rebaseReview",
+            "path": self.path(),
+            "reference": reference,
+        });
+        match run(
+            &self.coordinator(),
+            serde_json::from_value(request).unwrap(),
+        )? {
+            Response::RebaseReview(review) => Ok(review),
+            other => panic!("expected a rebase review: {other:?}"),
+        }
+    }
+
+    fn rebase_onto(&self, review: &RebaseReview) -> Result<Applied, RepositoryError> {
+        let operation = Operation::Rebase {
+            branch: review.branch.reference.clone(),
+            onto: RebaseOnto::Branch {
+                reference: review.onto.reference.clone(),
+                oid: review.onto.oid.clone(),
+            },
+        };
+        let head = Head::Attached {
+            reference: review.branch.reference.as_str().to_owned(),
+            oid: review.branch.oid.as_str().to_owned(),
+        };
+        self.write(&operation, &head)
+    }
+}
+
+#[test]
+fn pull_rebase_reads_its_upstream_tagged_or_as_a_bare_ref() {
+    let operation: Operation = serde_json::from_value(serde_json::json!({
+        "kind": "rebase",
+        "branch": "refs/heads/main",
+        "onto": { "kind": "upstream", "reference": "refs/remotes/origin/main" },
+    }))
+    .unwrap();
+    assert_eq!(
+        operation,
+        Operation::Rebase {
+            branch: branch("main"),
+            onto: RebaseOnto::Upstream {
+                reference: RemoteRef::try_from("refs/remotes/origin/main".to_owned()).unwrap(),
+            },
+        }
+    );
+    assert_eq!(
+        serde_json::from_value::<Operation>(serde_json::json!({
+            "kind": "rebase",
+            "branch": "refs/heads/main",
+            "onto": "refs/remotes/origin/main",
+        }))
+        .unwrap(),
+        operation,
+        "undo entries from before rebasing onto a branch name the upstream bare"
+    );
+    assert_eq!(
+        serde_json::to_value(&operation).unwrap()["onto"],
+        serde_json::json!({ "kind": "upstream", "reference": "refs/remotes/origin/main" }),
+        "it is written tagged"
+    );
+    for onto in [
+        serde_json::json!("refs/heads/main"),
+        serde_json::json!({ "kind": "upstream", "reference": "refs/remotes/origin/main", "oid": "0" }),
+    ] {
+        assert!(
+            serde_json::from_value::<Operation>(serde_json::json!({
+                "kind": "rebase",
+                "branch": "refs/heads/main",
+                "onto": onto,
+            }))
+            .is_err(),
+            "{onto}"
+        );
+    }
+}
+
+#[test]
+fn a_rebase_onto_a_local_or_remote_tracking_branch_replays_cleanly_and_undoes_in_one_entry() {
+    for reference in ["refs/heads/side", "refs/remotes/origin/side"] {
+        let world = World::new();
+        let side = world.side();
+        let review = world.review(reference).unwrap();
+        assert_eq!(
+            review,
+            RebaseReview {
+                root: review.root.clone(),
+                branch: BranchTip {
+                    reference: branch("main"),
+                    oid: oid(&world.ours[2]),
+                },
+                onto: MergeSource {
+                    reference: reference.to_owned(),
+                    oid: oid(&side),
+                },
+                commits: 3,
+                prediction: Some(MergePrediction::Clean),
+                // `origin/main` is not in `side`, so the rebased branch leaves it behind.
+                published: true,
+            },
+            "{reference}"
+        );
+
+        let applied = world.rebase_onto(&review).unwrap();
+        assert!(!world.rebasing());
+        assert_eq!(world.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(world.subjects(), "ours h\nours g\nours f\nside s\nbase");
+        assert_eq!(world.git(&["rev-parse", "HEAD~3"]), side);
+        assert_eq!(world.state(), MergeState::Idle);
+        assert_eq!(world.undo_id(), Some(applied.id), "{reference}");
+        assert_eq!(
+            world.rebase_onto(&review).unwrap(),
+            applied,
+            "a repeated request answers the entry it recorded"
+        );
+
+        world.coordinator().undo(world.path(), applied.id).unwrap();
+        assert_eq!(world.head(), world.ours[2], "{reference}");
+        assert_eq!(world.status(), "");
+    }
+}
+
+#[test]
+fn a_rebase_onto_a_branch_that_conflicts_stops_into_the_resolver_and_finishes_with_one_undo() {
+    let world = World::new();
+    let review = world.review("refs/remotes/origin/main").unwrap();
+    assert_eq!(review.commits, 3);
+    assert_eq!(
+        review.prediction,
+        Some(MergePrediction::Conflict {
+            paths: vec!["f".into(), "g".into()]
+        })
+    );
+    assert!(
+        !review.published,
+        "the upstream is the commit it rebases onto"
+    );
+
+    let stop = world.rebase_onto(&review).unwrap_err();
+    assert_eq!(
+        stop.kind,
+        ErrorKind::RebaseStopped {
+            output: String::new()
+        },
+        "{stop:?}"
+    );
+    let progress = world.progress();
+    assert_eq!(progress.onto, oid(&world.theirs));
+    assert_eq!((progress.done, progress.total), (1, 3));
+    assert_eq!(progress.unresolved, ["f"]);
+    assert_eq!(world.undo_id(), None);
+
+    world.resolve("f", "f resolved\n");
+    world.continue_rebase(&world.progress()).unwrap_err();
+    world.resolve("g", "g resolved\n");
+    let applied = world.continue_rebase(&world.progress()).unwrap();
+    assert_eq!(world.subjects(), "ours h\nours g\nours f\ntheirs\nbase");
+    assert_eq!(world.undo_id(), Some(applied.id));
+    world.coordinator().undo(world.path(), applied.id).unwrap();
+    assert_eq!(world.head(), world.ours[2]);
+}
+
+#[test]
+fn a_branch_that_moved_after_the_review_is_refused_as_stale() {
+    let world = World::new();
+    world.side();
+    let review = world.review("refs/heads/side").unwrap();
+    world.git(&["branch", "--quiet", "-f", "side", &world.theirs]);
+    let error = world.rebase_onto(&review).unwrap_err();
+    assert_eq!(
+        error.kind,
+        ErrorKind::StaleView {
+            reason: StaleReason::BranchChanged
+        }
+    );
+    assert_eq!(
+        error.message,
+        "side moved since L1 Git showed the rebase, so nothing changed. Review it again."
+    );
+    assert_eq!(world.head(), world.ours[2]);
+    assert!(!world.rebasing());
+    assert_eq!(world.undo_id(), None);
+}
+
+#[test]
+fn the_review_and_the_rebase_refuse_a_branch_they_cannot_rebase_onto() {
+    let world = World::new();
+    world.git(&["branch", "--quiet", "old", "main~1"]);
+    let contained = "main already contains old, so there is nothing to rebase.";
+    let error = world.review("refs/heads/old").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::UnchangedPath);
+    assert_eq!(error.message, contained);
+    let shown = RebaseReview {
+        root: world.path().to_owned(),
+        branch: BranchTip {
+            reference: branch("main"),
+            oid: oid(&world.ours[2]),
+        },
+        onto: MergeSource {
+            reference: "refs/heads/old".into(),
+            oid: oid(&world.ours[1]),
+        },
+        commits: 0,
+        prediction: None,
+        published: false,
+    };
+    let error = world.rebase_onto(&shown).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::UnchangedPath);
+    assert_eq!(error.message, contained);
+
+    refused(
+        &world.review("refs/heads/main").unwrap_err(),
+        "Select a branch other than main to rebase it onto.",
+    );
+    world.git(&["tag", "v1", &world.theirs]);
+    refused(
+        &world.review("refs/tags/v1").unwrap_err(),
+        "Select an existing local or remote-tracking branch to rebase onto, by its full ref name.",
+    );
+    let tagged = RebaseReview {
+        onto: MergeSource {
+            reference: "refs/tags/v1".into(),
+            oid: oid(&world.theirs),
+        },
+        ..shown
+    };
+    refused(
+        &world.rebase_onto(&tagged).unwrap_err(),
+        "Select an existing local or remote-tracking branch to rebase onto, by its full ref name.",
+    );
+    assert_eq!(world.head(), world.ours[2]);
+
+    let world = World::stopped();
+    refused(
+        &world.review("refs/heads/main").unwrap_err(),
+        "Finish or abort the operation in progress in this worktree before you rebase.",
+    );
 }

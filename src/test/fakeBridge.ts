@@ -71,6 +71,7 @@ import {
   pinSnapshot,
   pinStatus,
   readyPush,
+  rebaseReviewFor,
   removeLinkedWorktree,
   replayReviewFor,
 } from "./fixtures";
@@ -351,6 +352,8 @@ const handlers: Record<string, Handler> = {
     world.merges.delete(request.path as RepositoryRoot);
     return idleMerge();
   },
+  rebaseReview: (request) =>
+    rebaseReviewFor(request.path as RepositoryRoot, String(request.reference)),
   rebaseAbort: (request, world) => {
     world.merges.delete(request.path as RepositoryRoot);
     return idleMerge();

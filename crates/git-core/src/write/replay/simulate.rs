@@ -178,16 +178,25 @@ pub(in crate::write) fn paths(
     Ok(Some(paths))
 }
 
-/// One step of a rebase that has not run yet: `commit` picked onto `head`, a commit
-/// or a tree. The tree it leaves, conflicted or not, and every path it writes, under
-/// the names Git gives them. Nothing is memoized, because `head` is often a tree no
-/// commit has. `None` when `merge-tree` cannot answer.
+/// One step of a rebase that has not run yet.
+pub(in crate::write) struct Picked {
+    /// The tree the step leaves, conflicted or not.
+    pub(in crate::write) tree: Oid,
+    /// Every path the step writes.
+    pub(in crate::write) written: Vec<String>,
+    /// The paths Git stops on.
+    pub(in crate::write) conflicted: Vec<String>,
+}
+
+/// `commit` picked onto `head`, a commit or a tree, with paths under the names Git
+/// gives them. Nothing is memoized, because `head` is often a tree no commit has.
+/// `None` when `merge-tree` cannot answer.
 pub(in crate::write) fn pick_onto(
     repo: &Repo,
     commit: &Oid,
     head: &Oid,
     deadline: WriteDeadline,
-) -> Result<Option<(Oid, Vec<String>)>, RepositoryError> {
+) -> Result<Option<Picked>, RepositoryError> {
     let of = ReplayOf::picking(commit.clone());
     let (base, theirs) = of.sides(repo, deadline)?;
     let Some(simulated) = simulate(repo, Some(&base), head, &theirs, deadline)? else {
@@ -196,8 +205,16 @@ pub(in crate::write) fn pick_onto(
     let Some(written) = simulated.footprint(repo, head, deadline)? else {
         return Ok(None);
     };
-    let written = real_names(repo, &of, head, written.into_iter().collect(), deadline)?;
-    Ok(Some((simulated.tree, written.into_iter().collect())))
+    let named = |paths: BTreeSet<String>| -> Result<Vec<String>, RepositoryError> {
+        Ok(real_names(repo, &of, head, paths, deadline)?
+            .into_iter()
+            .collect())
+    };
+    Ok(Some(Picked {
+        written: named(written.into_iter().collect())?,
+        conflicted: named(simulated.conflicted)?,
+        tree: simulated.tree,
+    }))
 }
 
 pub(super) fn footprint(
