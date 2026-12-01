@@ -1,6 +1,6 @@
 use l1_git_core::{
-    Coordinator, Expect, Limits, Operation, PushAvailability, PushIntent, PushOutcome, PushRefresh,
-    PushUnavailable, worktree_status,
+    Coordinator, Expect, Limits, Operation, PushAvailability, PushIntent, PushMode, PushOutcome,
+    PushRefresh, PushUnavailable, worktree_status,
 };
 use std::{
     fs,
@@ -149,7 +149,7 @@ fn coordinator(world: &World) -> Coordinator {
 }
 fn intent(core: &Coordinator, path: &str) -> PushIntent {
     match core.prepare_push(path).unwrap() {
-        PushAvailability::Ready { intent } => intent,
+        PushAvailability::Ready { intent } => *intent,
         other => panic!("expected ready, got {other:?}"),
     }
 }
@@ -505,6 +505,94 @@ fn remote_non_fast_forward_and_receive_hook_rejections_are_explicit() {
     assert_eq!(refs(&world.remote), before);
 }
 
+fn lease(prepared: &PushIntent) -> (String, u32, Vec<(String, String)>) {
+    match &prepared.mode {
+        PushMode::Lease {
+            expected,
+            replaced,
+            dropped,
+        } => (
+            expected.as_str().to_owned(),
+            *replaced,
+            dropped
+                .iter()
+                .map(|commit| (commit.oid.as_str().to_owned(), commit.subject.clone()))
+                .collect(),
+        ),
+        PushMode::FastForward => panic!("expected a lease, got a fast-forward"),
+    }
+}
+
+#[test]
+fn a_branch_behind_or_ahead_of_its_tracking_tip_pushes_plainly() {
+    let world = World::new();
+    let core = coordinator(&world);
+    assert_eq!(intent(&core, world.path()).mode, PushMode::FastForward);
+    commit(&world.work, "f", "two\n", "two");
+    assert_eq!(intent(&core, world.path()).mode, PushMode::FastForward);
+    git(&world.work, &["push", "--quiet", "origin", "main"]);
+    git(&world.work, &["reset", "--quiet", "--hard", &world.initial]);
+    assert_eq!(intent(&core, world.path()).mode, PushMode::FastForward);
+}
+
+#[test]
+fn a_rewritten_branch_replaces_the_remote_with_a_lease() {
+    let world = World::new();
+    let core = coordinator(&world);
+    let kept = commit(&world.work, "kept", "kept\n", "kept");
+    let lost = commit(&world.work, "lost", "lost\n", "lost");
+    git(&world.work, &["push", "--quiet", "origin", "main"]);
+    git(&world.work, &["reset", "--quiet", "--hard", &world.initial]);
+    commit(&world.work, "base", "base\n", "base");
+    git(&world.work, &["cherry-pick", &kept]);
+    let source = git(&world.work, &["rev-parse", "HEAD"]);
+    let before = refs(&world.remote);
+    let prepared = intent(&core, world.path());
+    assert_eq!(
+        lease(&prepared),
+        (lost.clone(), 1, vec![(lost.clone(), "lost".to_owned())])
+    );
+    let report = core.push(world.path(), &prepared).unwrap();
+    assert_eq!(report.outcome, PushOutcome::Pushed);
+    only_main(&world, &before, &source);
+    assert_eq!(git(&world.work, &["rev-parse", "origin/main"]), source);
+    let PushRefresh::Refreshed { availability, .. } = report.refresh else {
+        panic!("expected a refresh");
+    };
+    let PushAvailability::Ready { intent: after } = *availability else {
+        panic!("expected a ready push");
+    };
+    assert_eq!(after.mode, PushMode::FastForward);
+    assert_ne!(after.fingerprint, prepared.fingerprint);
+}
+
+#[test]
+fn a_lease_changes_nothing_when_the_remote_moved_since_the_fetch() {
+    let world = World::new();
+    let core = coordinator(&world);
+    let pushed = commit(&world.work, "f", "two\n", "two");
+    git(&world.work, &["push", "--quiet", "origin", "main"]);
+    git(&world.work, &["reset", "--quiet", "--hard", &world.initial]);
+    commit(&world.work, "f", "rewritten\n", "rewritten");
+    let prepared = intent(&core, world.path());
+    assert_eq!(
+        lease(&prepared),
+        (pushed.clone(), 0, vec![(pushed.clone(), "two".to_owned())])
+    );
+    git(&world.colleague, &["pull", "--quiet", "--ff-only"]);
+    world.colleague_pushes("main", "colleague", "new\n");
+    let before = refs(&world.remote);
+    let tracking = git(&world.work, &["rev-parse", "origin/main"]);
+    assert_eq!(
+        core.push(world.path(), &prepared).unwrap().outcome,
+        PushOutcome::Rejected {
+            message: "The remote branch moved since you last fetched, so nothing changed. Fetch, review, and push again.".into()
+        }
+    );
+    assert_eq!(refs(&world.remote), before);
+    assert_eq!(git(&world.work, &["rev-parse", "origin/main"]), tracking);
+}
+
 #[test]
 fn preserves_hooks_and_known_publication_when_refresh_fails() {
     let world = World::new();
@@ -856,7 +944,7 @@ fn publish_intent(core: &Coordinator, world: &World, destination: &str) -> PushI
         destination: l1_git_core::BranchRef::try_from(format!("refs/heads/{destination}")).unwrap(),
     };
     match core.prepare_publish(world.path(), &choice).unwrap() {
-        PushAvailability::Ready { intent } => intent,
+        PushAvailability::Ready { intent } => *intent,
         other => panic!("{other:?}"),
     }
 }

@@ -66,13 +66,42 @@ pub struct PushIntent {
     pub destination: BranchRef,
     pub endpoint: String,
     pub tracks_endpoint: bool,
+    pub mode: PushMode,
     pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PushMode {
+    /// Plain push. The remote must fast-forward.
+    FastForward,
+    /// `--force-with-lease=<destination>:<expected>`, where `expected` is the
+    /// remote-tracking tip the user saw. Git refuses if the remote moved.
+    /// `replaced` counts the remote commits whose patch the branch carries, and
+    /// `dropped` lists the ones it does not, newest first.
+    Lease {
+        expected: Oid,
+        replaced: u32,
+        dropped: Vec<CommitSummary>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommitSummary {
+    pub oid: Oid,
+    pub subject: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PushAvailability {
-    Ready { intent: PushIntent },
+    Ready { intent: Box<PushIntent> },
     Unavailable { reason: PushUnavailable },
 }
 
@@ -189,10 +218,14 @@ impl Coordinator {
                     remote: &intent.remote,
                     source: &intent.source,
                     destination: &intent.destination,
+                    lease: match &intent.mode {
+                        PushMode::FastForward => None,
+                        PushMode::Lease { expected, .. } => Some(expected),
+                    },
                 },
                 self.limits.push_deadline,
             ) {
-                Ok(captured) => publication(captured, &intent.source, &intent.destination),
+                Ok(captured) => publication(captured, intent),
                 Err(_) => PushOutcome::Uncertain {
                     message: "Git could not confirm publication. Check the remote before retrying."
                         .into(),
@@ -261,7 +294,7 @@ fn unavailable(reason: PushUnavailable) -> PushAvailability {
 
 impl PushAvailability {
     fn ready_for(&self, intent: &PushIntent) -> bool {
-        matches!(self, Self::Ready { intent: ready } if ready == intent)
+        matches!(self, Self::Ready { intent: ready } if **ready == *intent)
     }
 }
 
@@ -454,22 +487,109 @@ fn tracking_updates(
     targets
         .into_iter()
         .map(|reference| {
-            let output = git::run(
-                root,
-                &["rev-parse", "--verify", "--quiet", &reference],
-                reads,
-            )?;
-            let expected = match output.status.code() {
-                Some(0) => Some(Oid::try_from(git::text(&output.stdout).trim().to_owned())?),
-                Some(1) => None,
-                _ => return Err(git::read_failed()),
-            };
             Ok(TrackingUpdate {
+                expected: tip(root, &reference, reads)?,
                 reference,
-                expected,
             })
         })
         .collect()
+}
+
+fn tip(root: &Path, reference: &str, reads: Deadline) -> Result<Option<Oid>, RepositoryError> {
+    let output = git::run(
+        root,
+        &["rev-parse", "--verify", "--quiet", reference],
+        reads,
+    )?;
+    match output.status.code() {
+        Some(0) => Ok(Some(Oid::try_from(
+            git::text(&output.stdout).trim().to_owned(),
+        )?)),
+        Some(1) => Ok(None),
+        _ => Err(git::read_failed()),
+    }
+}
+
+fn ancestor(root: &Path, of: &Oid, tip: &Oid, reads: Deadline) -> Result<bool, RepositoryError> {
+    let ran = git::run(
+        root,
+        &["merge-base", "--is-ancestor", of.as_str(), tip.as_str()],
+        reads,
+    )?;
+    match ran.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(git::read_failed()),
+    }
+}
+
+/// A lease when the branch was rewritten after the remote-tracking tip it
+/// follows: that tip is not in the branch, and the branch is not merely behind
+/// it. With no tracking tip, or tracking refs that disagree, the remote decides
+/// as before.
+fn mode(
+    root: &Path,
+    source: &Oid,
+    targets: &[String],
+    reads: Deadline,
+) -> Result<PushMode, RepositoryError> {
+    let mut tips = Vec::new();
+    for target in targets {
+        if let Some(oid) = tip(root, target, reads)? {
+            tips.push(oid);
+        }
+    }
+    let Some(expected) = tips.first() else {
+        return Ok(PushMode::FastForward);
+    };
+    if tips.iter().any(|oid| oid != expected)
+        || ancestor(root, expected, source, reads)?
+        || ancestor(root, source, expected, reads)?
+    {
+        return Ok(PushMode::FastForward);
+    }
+    let listed = git::read(
+        root,
+        &[
+            "log",
+            "--cherry-mark",
+            "--right-only",
+            "--no-decorate",
+            "--format=%m%x00%H%x00%s",
+            "-z",
+            &format!("{}...{}", source.as_str(), expected.as_str()),
+            "--",
+        ],
+        reads,
+    )?;
+    let mut replaced = 0;
+    let mut dropped = Vec::new();
+    let text = git::text(&listed);
+    // Each record ends in NUL, and right of `source...expected` is never empty
+    // because `expected` is not in `source`.
+    let fields: Vec<_> = text
+        .strip_suffix('\0')
+        .unwrap_or(&text)
+        .split('\0')
+        .collect();
+    for record in fields.chunks(3) {
+        let [mark, oid, subject] = record else {
+            return Err(git::malformed());
+        };
+        match *mark {
+            "=" => replaced += 1,
+            ">" => dropped.push(CommitSummary {
+                oid: Oid::try_from((*oid).to_owned())?,
+                subject: (*subject).to_owned(),
+            }),
+            _ => return Err(git::malformed()),
+        }
+    }
+    Ok(PushMode::Lease {
+        expected: expected.clone(),
+        replaced,
+        dropped,
+    })
 }
 
 fn prepare_target(
@@ -486,9 +606,15 @@ fn prepare_target(
         Ok(endpoint) => endpoint,
         Err(reason) => return Ok(unavailable(reason)),
     };
-    if let Err(reason) = tracking_targets(root, remote, &destination, reads)? {
-        return Ok(unavailable(reason));
-    }
+    let targets = match tracking_targets(root, remote, &destination, reads)? {
+        Ok(targets) => targets,
+        Err(reason) => return Ok(unavailable(reason)),
+    };
+    // Publishing never replaces a branch someone else made.
+    let mode = match purpose {
+        PushPurpose::Upstream => mode(root, &source, &targets, reads)?,
+        PushPurpose::Publish => PushMode::FastForward,
+    };
     let mirror_key = format!("remote.{remote}.mirror");
     let identity = vec![
         repository.root.to_string_lossy().into_owned(),
@@ -499,6 +625,7 @@ fn prepare_target(
         destination.as_str().into(),
         format!("{purpose:?}"),
         endpoint.clone(),
+        serde_json::to_string(&mode).map_err(|_| git::malformed())?,
     ];
     let mut policy = Vec::new();
     for key in [
@@ -535,7 +662,7 @@ fn prepare_target(
     let tracks_endpoint =
         fetched.status.success() && git::text(&fetched.stdout).trim_end() == endpoint;
     Ok(PushAvailability::Ready {
-        intent: PushIntent {
+        intent: Box::new(PushIntent {
             purpose,
             branch,
             source,
@@ -543,8 +670,9 @@ fn prepare_target(
             destination,
             endpoint: display_endpoint(purpose, &endpoint),
             tracks_endpoint,
+            mode,
             fingerprint,
-        },
+        }),
     })
 }
 
@@ -714,7 +842,9 @@ fn establish_tracking(
     }
 }
 
-fn publication(captured: Captured, source: &Oid, destination: &BranchRef) -> PushOutcome {
+fn publication(captured: Captured, intent: &PushIntent) -> PushOutcome {
+    let (source, destination) = (&intent.source, &intent.destination);
+    let lease = matches!(intent.mode, PushMode::Lease { .. });
     let Captured::Completed {
         success,
         stdout,
@@ -767,7 +897,15 @@ fn publication(captured: Captured, source: &Oid, destination: &BranchRef) -> Pus
     }
     match (*flag, success) {
         (" " | "*", true) => PushOutcome::Pushed,
+        ("+", true) if lease => PushOutcome::Pushed,
         ("=", true) => PushOutcome::UpToDate,
+        ("!", false) if lease && *summary == "[rejected] (stale info)" => PushOutcome::Rejected {
+            message: concat!(
+                "The remote branch moved since you last fetched, so nothing changed. ",
+                "Fetch, review, and push again."
+            )
+            .into(),
+        },
         ("!", false)
             if summary.starts_with("[rejected]") || summary.starts_with("[remote rejected]") =>
         {
@@ -787,6 +925,38 @@ fn publication(captured: Captured, source: &Oid, destination: &BranchRef) -> Pus
 mod tests {
     use super::*;
 
+    fn intent(mode: PushMode) -> PushIntent {
+        PushIntent {
+            purpose: PushPurpose::Upstream,
+            branch: BranchRef::try_from("refs/heads/main".to_owned()).unwrap(),
+            source: Oid::try_from("a".repeat(40)).unwrap(),
+            remote: "origin".into(),
+            destination: BranchRef::try_from("refs/heads/main".to_owned()).unwrap(),
+            endpoint: "local".into(),
+            tracks_endpoint: true,
+            mode,
+            fingerprint: "f".repeat(40),
+        }
+    }
+
+    fn lease() -> PushMode {
+        PushMode::Lease {
+            expected: Oid::try_from("b".repeat(40)).unwrap(),
+            replaced: 1,
+            dropped: Vec::new(),
+        }
+    }
+
+    fn completed(success: bool, stdout: &str) -> Captured {
+        Captured::Completed {
+            success,
+            stdout: stdout
+                .replace("a:", &format!("{}:", "a".repeat(40)))
+                .into_bytes(),
+            stderr: String::new(),
+        }
+    }
+
     #[test]
     fn incomplete_capture_cannot_claim_an_authentication_refusal() {
         let outcome = publication(
@@ -795,16 +965,33 @@ mod tests {
                 stdout: "…".as_bytes().to_vec(),
                 stderr: "Permission denied (publickey).".into(),
             },
-            &Oid::try_from("a".repeat(40)).unwrap(),
-            &BranchRef::try_from("refs/heads/main".to_owned()).unwrap(),
+            &intent(PushMode::FastForward),
         );
         assert!(matches!(outcome, PushOutcome::Uncertain { .. }));
     }
 
     #[test]
+    fn a_forced_update_counts_as_pushed_only_under_a_lease() {
+        let forced = "To local\n+\ta:refs/heads/main\tbbb...aaa (forced update)\nDone\n";
+        assert!(matches!(
+            publication(completed(true, forced), &intent(PushMode::FastForward)),
+            PushOutcome::Uncertain { .. }
+        ));
+        assert_eq!(
+            publication(completed(true, forced), &intent(lease())),
+            PushOutcome::Pushed
+        );
+        let stale = "To local\n!\ta:refs/heads/main\t[rejected] (stale info)\nDone\n";
+        let PushOutcome::Rejected { message } =
+            publication(completed(false, stale), &intent(lease()))
+        else {
+            panic!("expected a rejection");
+        };
+        assert!(message.starts_with("The remote branch moved"), "{message}");
+    }
+
+    #[test]
     fn incomplete_or_inconsistent_porcelain_never_claims_no_publication() {
-        let destination = BranchRef::try_from("refs/heads/main".to_owned()).unwrap();
-        let source = "a".repeat(40);
         for output in [
             "",
             "Done\n",
@@ -817,21 +1004,12 @@ mod tests {
             "To other\n \ta:refs/heads/other\tupdated\nDone\nTo local\n \ta:refs/heads/main\tupdated\nDone\n",
             "hook output\nTo local\n \ta:refs/heads/main\tupdated\nDone",
         ] {
-            let stdout = output.replace("a:", &format!("{source}:"));
             assert!(
                 matches!(
-                    publication(
-                        Captured::Completed {
-                            success: true,
-                            stdout: stdout.as_bytes().to_vec(),
-                            stderr: String::new()
-                        },
-                        &Oid::try_from("a".repeat(40)).unwrap(),
-                        &destination
-                    ),
+                    publication(completed(true, output), &intent(PushMode::FastForward)),
                     PushOutcome::Uncertain { .. }
                 ),
-                "{stdout}"
+                "{output}"
             );
         }
     }

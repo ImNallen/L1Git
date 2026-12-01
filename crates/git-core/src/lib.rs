@@ -34,9 +34,9 @@ pub use repository::{
 pub use run::{Request, Response, run};
 pub use status::{worktree_patch, worktree_status};
 pub use sync::{
-    AddRemote, AddRemoteRefresh, AddRemoteReport, CloneUrl, Coordinator, InProgress, Limits,
-    NewRepository, PublishChoice, PublishOptions, PublishRemote, PublishRemoteAvailability,
-    PushAvailability, PushIntent, PushOutcome, PushPurpose, PushRefresh, PushReport,
+    AddRemote, AddRemoteRefresh, AddRemoteReport, CloneUrl, CommitSummary, Coordinator, InProgress,
+    Limits, NewRepository, PublishChoice, PublishOptions, PublishRemote, PublishRemoteAvailability,
+    PushAvailability, PushIntent, PushMode, PushOutcome, PushPurpose, PushRefresh, PushReport,
     PushUnavailable, TrackingOutcome,
 };
 pub use watch::{Area, RepositoryChange, Watch, WatchRequest};
