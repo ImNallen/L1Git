@@ -1,5 +1,6 @@
 import { paletteItems } from "../palette";
 import type { AppearanceState } from "../appearance";
+import { isDefaultTextDensity } from "../textDensity";
 import type { TextDensityState } from "../textDensity";
 import { AppearanceSettings } from "../components/AppearanceSettings";
 import { AddRepositoryPalette } from "../components/AddRepositoryPalette";
@@ -173,7 +174,12 @@ export function SettingsHost({
                     }
                   },
                 }
-              : undefined
+              : settings.section === "appearance"
+                ? {
+                    disabled: isDefaultTextDensity(text.settings),
+                    run: text.restoreDefaults,
+                  }
+                : undefined
           }
         >
           {
