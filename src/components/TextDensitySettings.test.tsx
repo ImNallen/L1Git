@@ -228,6 +228,17 @@ it("chooses with the arrow keys and Enter", async () => {
   expect(document.activeElement).toBe(trigger("interface"));
 });
 
+it("chooses the first match when a search replaces another", async () => {
+  await openPicker("code");
+  await type(searchFonts(), "fira");
+  await type(searchFonts(), "jet");
+  expect(rootProperty("--mono")).toBe(
+    '"JetBrains Mono", "IBM Plex Mono", monospace',
+  );
+  await press(searchFonts(), "Enter");
+  expect(trigger("code").textContent).toBe("JetBrains Mono");
+});
+
 it("warns when the chosen font is not installed, and keeps the choice", async () => {
   localStorage.setItem(
     "l1git.textDensity",

@@ -233,9 +233,7 @@ export function FontPicker({
               onChange={(event) => {
                 const next = event.target.value;
                 setQuery(next);
-                const first = groups
-                  .flatMap((group) => matching(group.options, next))
-                  .at(0);
+                const [first] = matching([...builtIns(role), ...listed], next);
                 if (first) focusOn(first.choice);
               }}
               onKeyDown={(event) => {
