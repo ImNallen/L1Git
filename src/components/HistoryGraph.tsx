@@ -2,23 +2,25 @@ import type { ReactNode } from "react";
 import type { GraphRow } from "../domain/graph";
 import type { RowHighlight } from "../domain/highlight";
 import type { Commit, Oid } from "../domain/repository";
+import { useRowHeights } from "../textDensity";
 
-export const ROW_HEIGHT = Math.round((838 / 22) * 64) / 64;
-const ROW_CENTER = ROW_HEIGHT / 2;
 export const color = (lane: number) => `var(--graph-lane-${(lane % 6) + 1})`;
 const x = (lane: number) => 24 + lane * 24;
 // Rows are separate SVGs at fractional offsets, so lane ends overlap the row edge to avoid antialiased seams.
 const SEAM = 0.5;
-const ROW_BOTTOM = ROW_HEIGHT + SEAM;
-const continuation = (from: number, to: number) =>
-  `M ${x(from)} ${-SEAM} V 0 C ${x(from)} ${ROW_CENTER}, ${x(to)} ${ROW_CENTER}, ${x(to)} ${ROW_HEIGHT} V ${ROW_BOTTOM}`;
+const continuation = (height: number, from: number, to: number) => {
+  const center = height / 2;
+  return `M ${x(from)} ${-SEAM} V 0 C ${x(from)} ${center}, ${x(to)} ${center}, ${x(to)} ${height} V ${height + SEAM}`;
+};
 const QUARTER_CIRCLE = 0.5523;
 // A cubic, not an arc: history motion interpolates every number in a path, and arc flags are discrete.
-const parent = (from: number, to: number) => {
-  const turn = Math.sign(to - from) * ROW_CENTER;
-  const handle = QUARTER_CIRCLE * ROW_CENTER;
-  return `M ${x(from)} ${ROW_CENTER} H ${x(to) - turn} C ${x(to) - turn + Math.sign(turn) * handle} ${ROW_CENTER}, ${x(to)} ${ROW_HEIGHT - handle}, ${x(to)} ${ROW_HEIGHT} V ${ROW_BOTTOM}`;
+const parent = (height: number, from: number, to: number) => {
+  const center = height / 2;
+  const turn = Math.sign(to - from) * center;
+  const handle = QUARTER_CIRCLE * center;
+  return `M ${x(from)} ${center} H ${x(to) - turn} C ${x(to) - turn + Math.sign(turn) * handle} ${center}, ${x(to)} ${height - handle}, ${x(to)} ${height} V ${height + SEAM}`;
 };
+const useRowCenter = () => useRowHeights().commit / 2;
 export const WORKTREE_DASH = "2 3";
 export const NO_EDGES: RowHighlight = {
   incoming: false,
@@ -41,12 +43,13 @@ export function GraphCell({
   parentDash?: string;
   children: ReactNode;
 }) {
+  const height = useRowHeights().commit;
   const dim = (on: boolean | undefined) => (lit && !on ? "dim" : undefined);
   return (
     <svg
       className="graph-cell"
       width={width}
-      height={ROW_HEIGHT}
+      height={height}
       aria-hidden="true"
     >
       {row.continuations.map((edge, index) => (
@@ -55,7 +58,7 @@ export function GraphCell({
           data-graph-key={`continue:${edge.oid}`}
           data-graph-lane={edge.from}
           className={dim(lit?.continuations[index])}
-          d={continuation(edge.from, edge.to)}
+          d={continuation(height, edge.from, edge.to)}
           color={color(edge.from)}
           stroke="currentColor"
         />
@@ -65,7 +68,7 @@ export function GraphCell({
           data-graph-key="incoming"
           data-graph-lane={row.lane}
           className={dim(lit?.incoming)}
-          d={`M ${x(row.lane)} ${-SEAM} V ${ROW_CENTER}`}
+          d={`M ${x(row.lane)} ${-SEAM} V ${height / 2}`}
           color={color(row.lane)}
           stroke="currentColor"
         />
@@ -76,7 +79,7 @@ export function GraphCell({
           data-graph-key={`parent:${edge.oid}`}
           data-graph-lane={edge.to}
           className={dim(lit?.parents[index])}
-          d={parent(edge.from, edge.to)}
+          d={parent(height, edge.from, edge.to)}
           color={color(edge.to)}
           stroke="currentColor"
           strokeDasharray={
@@ -100,13 +103,14 @@ function RowRing({
   radius: number;
   ring: Ring;
 }) {
+  const center = useRowCenter();
   if (ring === null) return null;
   return (
     <circle
       data-graph-key="ring"
       className="graph-selection-ring"
       cx={x(lane)}
-      cy={ROW_CENTER}
+      cy={center}
       r={radius + 4}
       fill="none"
       stroke={color(lane)}
@@ -117,13 +121,14 @@ function RowRing({
 }
 
 export function WorktreeNode({ lane, ring }: { lane: number; ring: Ring }) {
+  const center = useRowCenter();
   return (
     <g className="graph-node">
       <RowRing lane={lane} radius={5} ring={ring} />
       <circle
         data-graph-key="node"
         cx={x(lane)}
-        cy={ROW_CENTER}
+        cy={center}
         r={5}
         fill="var(--canvas)"
         stroke={color(lane)}
@@ -143,6 +148,7 @@ export function CommitNode({
   lane: number;
   ring: Ring;
 }) {
+  const center = useRowCenter();
   const merge = commit.parents.length > 1;
   const radius = merge ? 4 : 3;
   return (
@@ -152,7 +158,7 @@ export function CommitNode({
       <circle
         data-graph-key="node"
         cx={x(lane)}
-        cy={ROW_CENTER}
+        cy={center}
         r={radius}
         fill="var(--canvas)"
         stroke={color(lane)}
