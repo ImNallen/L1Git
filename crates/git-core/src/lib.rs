@@ -28,8 +28,8 @@ pub use range::{
     Untold, range_files, range_patches, since_review,
 };
 pub use repository::{
-    HISTORY_PAGE, LINE_STATS_LIMIT, commit_detail, file_patch, line_stats, refs, snapshot,
-    snapshot_with_history,
+    HISTORY_MATCH_LIMIT, HISTORY_PAGE, LINE_STATS_LIMIT, commit_detail, file_patch, line_stats,
+    refs, search_history, snapshot, snapshot_with_history,
 };
 pub use run::{Request, Response, run};
 pub use status::{worktree_patch, worktree_status};
