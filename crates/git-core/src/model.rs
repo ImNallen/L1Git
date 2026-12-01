@@ -151,6 +151,25 @@ pub struct RepositorySnapshot {
     pub history_truncated: bool,
 }
 
+/// A commit that matches a history search.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryMatch {
+    pub oid: Oid,
+    /// Where the commit sits in `RepositorySnapshot::commits` once enough
+    /// history is loaded.
+    pub position: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryMatches {
+    /// In history order, at most `HISTORY_MATCH_LIMIT`.
+    pub matches: Vec<HistoryMatch>,
+    /// More commits match than `matches` holds.
+    pub more: bool,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ChangeStatus {
     #[serde(rename = "A")]

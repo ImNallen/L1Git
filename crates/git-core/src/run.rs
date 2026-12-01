@@ -2,10 +2,10 @@ use crate::{
     AddRemote, AddRemoteReport, Advance, Applied, Blame, BranchMerged, BranchTip, CloneUrl,
     CommitDetail, CommitsFetch, Comparison, ConflictFile, ConflictSummary, Coordinator, EntryId,
     Expect, FastForwardReport, FetchMode, FilePatch, FileRevision, GitHubRepository, Head,
-    LineStats, MergeAction, MergeReport, MergeReview, MergeSelection, MergeState, NewRepository,
-    NewWorktree, Oid, Operation, OperationProbe, PatchContext, PublishChoice, PublishOptions,
-    PullCheckout, PullHead, PullKey, PushAvailability, PushIntent, PushReport, RangeFiles,
-    RangePatch, RebaseOf, RebaseReview, ReplayOf, ReplayReview, RepositoryError,
+    HistoryMatches, LineStats, MergeAction, MergeReport, MergeReview, MergeSelection, MergeState,
+    NewRepository, NewWorktree, Oid, Operation, OperationProbe, PatchContext, PublishChoice,
+    PublishOptions, PullCheckout, PullHead, PullKey, PushAvailability, PushIntent, PushReport,
+    RangeFiles, RangePatch, RebaseOf, RebaseReview, ReplayOf, ReplayReview, RepositoryError,
     RepositoryOverview, RepositoryRefs, RepositorySnapshot, Side, SinceReview, UndoHistory,
     WantedCommits, WholeFileConflict, WorktreePatch, WorktreeReview, WorktreeSource,
     WorktreeStatus,
@@ -14,7 +14,8 @@ use crate::{
     git::LocalRead,
     range::{range_files_within, range_patch_within, range_patches_within, since_review_within},
     repository::{
-        commit_detail_within, file_patch_within, line_stats_within, refs_within, snapshot_within,
+        commit_detail_within, file_patch_within, line_stats_within, refs_within,
+        search_history_within, snapshot_within,
     },
     status::worktree_patch_within,
     write::merged_within,
@@ -60,6 +61,10 @@ pub enum Request {
         path: String,
         /// How many of the newest commits to load.
         history: usize,
+    },
+    SearchHistory {
+        path: String,
+        query: String,
     },
     Refs {
         path: String,
@@ -252,6 +257,7 @@ pub enum Response {
     RebaseReview(RebaseReview),
     RebaseAbort(MergeState),
     Snapshot(RepositorySnapshot),
+    SearchHistory(HistoryMatches),
     Refs(RepositoryRefs),
     CommitDetail(CommitDetail),
     LineStats(Vec<LineStats>),
@@ -321,6 +327,11 @@ pub fn run(coordinator: &Coordinator, request: Request) -> Result<Response, Repo
             &path,
             history,
             deadline(LocalRead::Snapshot),
+        )?),
+        Request::SearchHistory { path, query } => Response::SearchHistory(search_history_within(
+            &path,
+            &query,
+            deadline(LocalRead::HistorySearch),
         )?),
         Request::Refs { path } => Response::Refs(refs_within(&path, deadline(LocalRead::Refs))?),
         Request::CommitDetail { path, comparison } => Response::CommitDetail(commit_detail_within(

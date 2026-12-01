@@ -110,6 +110,8 @@ fn spawn_error(error: io::Error) -> RepositoryError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalRead {
     Snapshot,
+    /// Walks every commit, not a page of them.
+    HistorySearch,
     Refs,
     CommitDetail,
     LineStats,
@@ -137,7 +139,7 @@ pub(crate) enum LocalRead {
 impl LocalRead {
     pub(crate) const fn budget(self) -> Duration {
         Duration::from_secs(match self {
-            Self::Snapshot => 120,
+            Self::Snapshot | Self::HistorySearch => 120,
             Self::Refs
             | Self::LineStats
             | Self::WorktreeStatus
@@ -163,6 +165,7 @@ impl LocalRead {
     const fn subject(self) -> &'static str {
         match self {
             Self::Snapshot => "the commit history",
+            Self::HistorySearch => "the whole history",
             Self::Refs => "the branches",
             Self::CommitDetail => "this commit",
             Self::LineStats => "the line counts",

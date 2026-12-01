@@ -9,6 +9,17 @@ export type HistoryPaging =
   | { kind: "failed"; problem: Problem };
 
 /**
+ * How many commits to read so `count` of them load: whole pages, and at
+ * least a page past the `loaded` ones.
+ */
+export function historyThrough(loaded: number, count: number): number {
+  return Math.max(
+    loaded + HISTORY_PAGE,
+    Math.ceil(count / HISTORY_PAGE) * HISTORY_PAGE,
+  );
+}
+
+/**
  * A reread reads a page past the loaded commits, so commits that arrived
  * since can't push loaded ones out. `keepLoaded` trims the extra back off.
  */

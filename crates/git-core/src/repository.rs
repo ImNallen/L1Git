@@ -11,6 +11,7 @@ use std::{
 };
 
 mod compare;
+mod search;
 mod squashes;
 
 pub use compare::{LINE_STATS_LIMIT, commit_detail, file_patch, line_stats};
@@ -18,6 +19,8 @@ pub(crate) use compare::{
     change_status, commit_detail_within, file_patch_within, line_stats_within, text_patch,
     unavailable_commit, verify_commit,
 };
+pub(crate) use search::search_history_within;
+pub use search::{HISTORY_MATCH_LIMIT, search_history};
 use squashes::squashes;
 
 pub const HISTORY_PAGE: usize = 1_000;
@@ -566,27 +569,8 @@ pub(crate) fn snapshot_within(
     ) = read_refs(&root, deadline)?;
     let worktrees = worktrees(&root, deadline)?;
     let limit = format!("--max-count={}", history.saturating_add(1));
-    let mut args = vec![
-        "log",
-        "--topo-order",
-        COMMIT_FORMAT,
-        "-z",
-        &limit,
-        "--branches",
-        "--remotes",
-        "--tags",
-    ];
-    if !matches!(head, Head::Unborn { .. }) {
-        args.push("HEAD");
-    }
-    args.extend(
-        worktrees
-            .iter()
-            .filter_map(|worktree| match &worktree.head {
-                Head::Detached { oid } => Some(oid.as_str()),
-                _ => None,
-            }),
-    );
+    let mut args = vec!["log", COMMIT_FORMAT, "-z", &limit];
+    args.extend(history_walk(&head, &worktrees));
     args.push("--");
     let mut commits = parse_commits(&git::read(&root, &args, deadline)?)?;
     let history_truncated = commits.len() > history;
@@ -607,6 +591,26 @@ pub(crate) fn snapshot_within(
         squashes,
         history_truncated,
     })
+}
+
+/// The `git log` arguments that walk History: newest first in topological
+/// order, from every branch, remote branch and tag, HEAD unless it is unborn,
+/// and each detached worktree's HEAD. Search walks the same way, so a match's
+/// position is its index in the snapshot's commits.
+fn history_walk<'a>(head: &Head, worktrees: &'a [Worktree]) -> Vec<&'a str> {
+    let mut args = vec!["--topo-order", "--branches", "--remotes", "--tags"];
+    if !matches!(head, Head::Unborn { .. }) {
+        args.push("HEAD");
+    }
+    args.extend(
+        worktrees
+            .iter()
+            .filter_map(|worktree| match &worktree.head {
+                Head::Detached { oid } => Some(oid.as_str()),
+                _ => None,
+            }),
+    );
+    args
 }
 
 pub(super) fn joined<T>(handle: thread::ScopedJoinHandle<'_, T>) -> T {

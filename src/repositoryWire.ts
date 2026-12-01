@@ -42,6 +42,7 @@ import {
   detailSchema,
   fileHistorySchema,
   filePatchSchema,
+  historyMatchesSchema,
   lineStatsSchema,
   refsSchema,
   replayReviewSchema,
@@ -80,6 +81,7 @@ type RepositoryRequest =
   | { op: "rebaseReview"; path: RepositoryRoot; reference: FullRef }
   | { op: "rebaseAbort"; path: RepositoryRoot; of: RebaseOf; head: Head }
   | { op: "snapshot"; path: string; history: number }
+  | { op: "searchHistory"; path: RepositoryRoot; query: string }
   | { op: "refs"; path: RepositoryRoot }
   | { op: "commitDetail"; path: string; comparison: Comparison }
   | { op: "lineStats"; path: RepositoryRoot; oids: Oid[] }
@@ -178,6 +180,7 @@ const responseSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("rebaseReview"), data: rebaseReviewSchema }),
   z.object({ op: z.literal("rebaseAbort"), data: mergeStateSchema }),
   z.object({ op: z.literal("snapshot"), data: snapshotSchema }),
+  z.object({ op: z.literal("searchHistory"), data: historyMatchesSchema }),
   z.object({ op: z.literal("refs"), data: refsSchema }),
   z.object({ op: z.literal("commitDetail"), data: detailSchema }),
   z.object({ op: z.literal("lineStats"), data: lineStatsSchema }),

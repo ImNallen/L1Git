@@ -33,6 +33,11 @@ export async function snapshot(path: string, history: number) {
   return (await run({ op: "snapshot", path, history })).data;
 }
 
+/** Searches the whole history, not only the loaded commits. */
+export async function searchHistory(path: RepositoryRoot, query: string) {
+  return (await run({ op: "searchHistory", path, query })).data;
+}
+
 export async function refs(path: RepositoryRoot) {
   return (await run({ op: "refs", path })).data;
 }

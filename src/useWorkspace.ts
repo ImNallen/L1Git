@@ -32,6 +32,7 @@ import type { Catalog, RecentRepository } from "./domain/recents";
 import { shownText } from "./domain/lineSelection";
 import {
   HISTORY_PAGE,
+  historyThrough,
   historyToReread,
   keepLoaded,
 } from "./domain/historyPaging";
@@ -348,7 +349,8 @@ export function useWorkspace() {
       ? paging.state
       : { kind: "idle" };
 
-  const loadOlderHistory = async () => {
+  /** Loads at least `count` commits, or the whole history if it is shorter. */
+  const loadHistoryThrough = async (count: number) => {
     if (workspace.kind !== "ready" || !workspace.snapshot.historyTruncated)
       return;
     const from = workspace.snapshot;
@@ -365,7 +367,7 @@ export function useWorkspace() {
     try {
       const snapshot = await repositories.snapshot(
         from.root,
-        from.commits.length + HISTORY_PAGE,
+        historyThrough(from.commits.length, count),
       );
       if (id === requestId.current) accept(snapshot, false);
       settle(null);
@@ -689,7 +691,7 @@ export function useWorkspace() {
     refresh,
     rereadOpenRepository,
     historyPaging,
-    loadOlderHistory,
+    loadHistoryThrough,
     activeRoot,
     scrollTopOf,
     rememberScroll,

@@ -1,168 +1,103 @@
 import { describe, expect, it } from "vitest";
 import { oidSchema } from "./repository";
-import type { Oid } from "./repository";
-import {
-  normalizeSearch,
-  matchPositions,
-  matchCommits,
-  matchCount,
-  stepMatch,
-} from "./search";
+import type { HistoryMatch, Oid } from "./repository";
+import { matchCount, nextMatch, normalizeSearch, shownMatches } from "./search";
+import type { HistorySearch } from "./search";
 
 const themes = oidSchema.parse("3de65dea1c4b7e0f9a2d8c6b5e4f3a2b1c0d9e8f");
 const selection = oidSchema.parse("7729f2901ab3c4d5e6f708192a3b4c5d6e7f8091");
 const editor = oidSchema.parse("2c5082310fedcba98765432100112233445566ff");
 const cafe = oidSchema.parse("9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b");
 
-const commits = [
-  {
-    oid: themes,
-    subject: "feat(app): add color themes",
-    author: "Nora Allen",
-    email: "nora@example.com",
-  },
-  {
-    oid: selection,
-    subject: "fix(history): keep the selection",
-    author: "Sam Okafor",
-    email: "sam.okafor@l1.dev",
-  },
-  {
-    oid: editor,
-    subject: "docs: describe the Theme editor",
-    author: "Nora Allen",
-    email: "nora@example.com",
-  },
-  {
-    oid: cafe,
-    subject: "chore: rename the Café fixture",
-    author: "Renée Dubois",
-    email: "renee@example.com",
-  },
-];
+const at = (oid: Oid, position: number): HistoryMatch => ({ oid, position });
+const found = (matches: HistoryMatch[], more = false): HistorySearch => ({
+  kind: "found",
+  matches,
+  more,
+});
 
-const match = (query: string) => matchCommits(commits, query);
-
-describe("history search", () => {
-  it("matches a word in the subject, in history order", () => {
-    expect(match("theme")).toEqual([
-      "3de65dea1c4b7e0f9a2d8c6b5e4f3a2b1c0d9e8f",
-      "2c5082310fedcba98765432100112233445566ff",
-    ]);
-  });
-
-  it("matches part of an author name", () => {
-    expect(match("okaf")).toEqual(["7729f2901ab3c4d5e6f708192a3b4c5d6e7f8091"]);
-  });
-
-  it("matches part of an email", () => {
-    expect(match("@l1.dev")).toEqual([
-      "7729f2901ab3c4d5e6f708192a3b4c5d6e7f8091",
-    ]);
-  });
-
-  it("matches a SHA only at its start", () => {
-    expect(match("2c50823")).toEqual([
-      "2c5082310fedcba98765432100112233445566ff",
-    ]);
-    expect(match("5082310")).toEqual([]);
-  });
-
-  it("ignores case in the query and the commit", () => {
-    expect(match("NORA ALLEN")).toEqual([
-      "3de65dea1c4b7e0f9a2d8c6b5e4f3a2b1c0d9e8f",
-      "2c5082310fedcba98765432100112233445566ff",
-    ]);
-    expect(match("7729F29")).toEqual([
-      "7729f2901ab3c4d5e6f708192a3b4c5d6e7f8091",
-    ]);
-  });
-
-  it("matches composed and decomposed accents either way", () => {
-    expect(match("café")).toEqual(["9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b"]);
-    expect(match("RENÉE")).toEqual([
-      "9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
-    ]);
-    expect(normalizeSearch("Café")).toBe("café");
-  });
-
-  it("never matches across the subject, author, and email", () => {
-    expect(match("themesnora")).toEqual([]);
-    expect(match("themes nora")).toEqual([]);
-  });
-
-  it("matches nothing for an empty or blank query", () => {
-    expect(match("")).toEqual([]);
-    expect(match("   ")).toEqual([]);
+describe("search text", () => {
+  it("folds case and composes accents", () => {
+    expect(normalizeSearch("Café")).toBe("café");
+    expect(normalizeSearch("RENÉE")).toBe("renée");
   });
 });
 
 describe("history search count", () => {
-  const matches = matchPositions([themes, editor]);
-  const count = (selected: Oid | null) =>
-    matchCount("theme", matches, selected);
+  const two = found([at(themes, 0), at(editor, 2)]);
 
   it("reads n of m when the selected commit is a match", () => {
-    expect(count(themes)).toBe("1 of 2");
-    expect(count(editor)).toBe("2 of 2");
+    expect(matchCount(two, themes)).toBe("1 of 2");
+    expect(matchCount(two, editor)).toBe("2 of 2");
   });
 
   it("reads the total when the selected commit is not a match", () => {
-    expect(count(selection)).toBe("2 matches");
-    expect(count(null)).toBe("2 matches");
-    expect(matchCount("okaf", matchPositions([selection]), cafe)).toBe(
-      "1 match",
-    );
+    expect(matchCount(two, selection)).toBe("2 matches");
+    expect(matchCount(two, null)).toBe("2 matches");
+    expect(matchCount(found([at(selection, 1)]), cafe)).toBe("1 match");
   });
 
-  it("says no matches, and nothing for an empty query", () => {
-    expect(matchCount("zzzz", matchPositions([]), themes)).toBe("No matches");
-    expect(matchCount("  ", matchPositions([]), themes)).toBe("");
+  it("says no matches, searching, and nothing without a query", () => {
+    expect(matchCount(found([]), themes)).toBe("No matches");
+    expect(matchCount({ kind: "searching" }, themes)).toBe("Searching…");
+    expect(matchCount({ kind: "idle" }, themes)).toBe("");
   });
 
-  it("formats large counts in the user's locale", () => {
-    const many = Array.from({ length: 1234 }, (_, index) =>
-      oidSchema.parse(index.toString(16).padStart(40, "0")),
+  it("marks a count the search cut off", () => {
+    const many = Array.from({ length: 10_000 }, (_, index) =>
+      at(oidSchema.parse(index.toString(16).padStart(40, "0")), index),
     );
-    expect(matchCount("a", matchPositions(many), many[999] ?? null)).toBe(
-      `${(1000).toLocaleString()} of ${(1234).toLocaleString()}`,
+    expect(matchCount(found(many, true), null)).toBe(
+      `${(10_000).toLocaleString()}+ matches`,
     );
+    expect(matchCount(found(many, true), many[999]!.oid)).toBe(
+      `${(1000).toLocaleString()} of ${(10_000).toLocaleString()}+`,
+    );
+    expect(matchCount(found(many.slice(0, 1), true), null)).toBe("1+ matches");
   });
 });
 
 describe("history search steps", () => {
-  const matches = matchPositions([themes, editor]);
-  const step = (selected: Oid | null, by: 1 | -1) =>
-    stepMatch(commits, matches, selected, by);
+  const matches = [at(themes, 0), at(editor, 2), at(cafe, 5_000)];
 
-  it("starts from the top with no selection", () => {
-    expect(step(null, 1)).toBe(themes);
-    expect(step(null, -1)).toBe(editor);
+  it("starts from the top or the bottom with no selection", () => {
+    expect(nextMatch(matches, null, 1)).toBe(matches[0]);
+    expect(nextMatch(matches, null, -1)).toBe(matches[2]);
   });
 
   it("steps from a selected match to the next and previous, wrapping", () => {
-    expect(step(themes, 1)).toBe(editor);
-    expect(step(editor, 1)).toBe(themes);
-    expect(step(themes, -1)).toBe(editor);
+    expect(nextMatch(matches, 0, 1)).toBe(matches[1]);
+    expect(nextMatch(matches, 2, 1)).toBe(matches[2]);
+    expect(nextMatch(matches, 5_000, 1)).toBe(matches[0]);
+    expect(nextMatch(matches, 0, -1)).toBe(matches[2]);
   });
 
-  it("steps from a selected commit that is not a match", () => {
-    expect(step(selection, 1)).toBe(editor);
-    expect(step(selection, -1)).toBe(themes);
-    expect(step(cafe, 1)).toBe(themes);
-    expect(step(cafe, -1)).toBe(editor);
-  });
-
-  it("steps from where a selection the graph hides sits in the full history", () => {
-    const shownMatches = matchPositions([themes, cafe]);
-    expect(stepMatch(commits, shownMatches, editor, 1)).toBe(cafe);
-    expect(stepMatch(commits, shownMatches, editor, -1)).toBe(themes);
+  it("steps from where a selected commit that is not a match sits", () => {
+    expect(nextMatch(matches, 1, 1)).toBe(matches[1]);
+    expect(nextMatch(matches, 1, -1)).toBe(matches[0]);
+    expect(nextMatch(matches, 9_000, 1)).toBe(matches[0]);
   });
 
   it("returns the only match again, and nothing without matches", () => {
-    expect(stepMatch(commits, matchPositions([editor]), editor, 1)).toBe(
-      editor,
-    );
-    expect(stepMatch(commits, matchPositions([]), editor, 1)).toBeNull();
+    expect(nextMatch([at(editor, 2)], 2, 1)).toEqual(at(editor, 2));
+    expect(nextMatch([], 2, 1)).toBeNull();
+  });
+});
+
+describe("shown matches", () => {
+  it("drops loaded matches the branch filter hides and keeps unloaded ones", () => {
+    const loaded = new Map([
+      [themes, 0],
+      [selection, 1],
+      [editor, 2],
+    ]);
+    const visible = new Set([themes, selection]);
+    expect(
+      shownMatches(
+        [at(themes, 0), at(editor, 2), at(cafe, 5_000)],
+        loaded,
+        visible,
+      ),
+    ).toEqual([at(themes, 0), at(cafe, 5_000)]);
   });
 });
