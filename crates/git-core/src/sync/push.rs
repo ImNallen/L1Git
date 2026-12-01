@@ -577,7 +577,8 @@ fn mode(
     if tips.iter().any(|oid| oid != expected)
         || ancestor(root, expected, source, reads)?
         || ancestor(root, source, expected, reads)?
-        || !held(root, branch, expected, reads)?
+        // A reflog L1 Git cannot read offers no lease, and the remote decides.
+        || !held(root, branch, expected, reads).unwrap_or(false)
     {
         return Ok(PushMode::FastForward);
     }
