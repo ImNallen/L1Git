@@ -980,3 +980,183 @@
   font-family: var(--mono);
   font-size: 12px;
 }
+
+.settings-row-group .settings-options.settings-text-size {
+  width: auto;
+}
+.settings-row-group .settings-options.settings-text-size label span {
+  width: 32px;
+  min-width: 0;
+}
+.general-settings-group .settings-row p.settings-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--warning);
+}
+.settings-warning svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.font-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 200px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  background: var(--control);
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+.font-picker-trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.font-picker-trigger[aria-expanded="true"] {
+  border-color: var(--primary-bg);
+}
+.font-picker-trigger:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+.font-picker-trigger > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.font-picker-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.font-picker-value s {
+  color: var(--muted);
+}
+.font-picker-popover {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--panel-raised);
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px var(--shadow-pane);
+}
+.font-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  height: 30px;
+  margin-bottom: 4px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-control);
+  color: var(--muted);
+}
+.font-picker-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+.font-picker-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+.font-picker-heading {
+  padding: 6px 8px 2px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.font-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: default;
+}
+.font-picker-option.active {
+  background: var(--row-hover);
+}
+.font-picker-check {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 14px;
+}
+.font-picker-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.font-picker-detail {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.font-picker-note {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.font-picker-footer {
+  flex-shrink: 0;
+  margin-top: 4px;
+  border-top: 1px solid var(--border-control);
+}
+
+/* Keeps the hidden radio inside its card, so focusing it scrolls nothing. */
+.density-option {
+  position: relative;
+}
+.density-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 112px;
+  padding: 6px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--sidebar);
+}
+.density-row {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.density-row > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.density-row.selected {
+  background: var(--nav-selected-bg);
+  color: var(--nav-selected-text);
+}
+.density-size {
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 10px;
+}

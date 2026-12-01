@@ -378,6 +378,7 @@ export function App({
         <SettingsHost
           settings={screen}
           appearance={appearance}
+          text={text}
           fetching={fetchSettings}
           updates={updates}
           restart={restart}

@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AppearanceState } from "../appearance";
+import type { TextDensityState } from "../textDensity";
 import {
   draftOf,
   familyPicks,
@@ -32,8 +33,9 @@ import { settingsDestinations } from "../settingsSearch";
 import { AddThemeDialog } from "./AddThemeDialog";
 import { CreateThemePanel } from "./CreateThemePanel";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { DensitySettings, TextSettings } from "./TextDensitySettings";
 
-type Props = { appearance: AppearanceState };
+type Props = { appearance: AppearanceState; text: TextDensityState };
 
 const SCHEMES: { scheme: ColorScheme; label: string }[] = [
   { scheme: "system", label: "System" },
@@ -228,7 +230,7 @@ function ThemeCard({
   );
 }
 
-export function AppearanceSettings({ appearance }: Props) {
+export function AppearanceSettings({ appearance, text }: Props) {
   const themesHeading = useRef<HTMLHeadingElement>(null);
   const { settings, variant, persistenceError, nativeError } = appearance;
   const [draft, setDraft] = useState<{
@@ -340,6 +342,8 @@ export function AppearanceSettings({ appearance }: Props) {
             ))}
           </div>
         </section>
+        <TextSettings text={text} />
+        <DensitySettings text={text} />
         {persistenceError && (
           <p className="settings-error" role="alert">
             {persistenceError}
