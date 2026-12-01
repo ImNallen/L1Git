@@ -6,7 +6,7 @@
   flex-direction: column;
   --diffs-font-family: var(--mono);
   --diffs-font-size: 12px;
-  --diffs-header-font-family: "InterVariable", Inter, sans-serif;
+  --diffs-header-font-family: var(--font-ui);
 }
 .file-diff diffs-container {
   --diffs-bg: var(--canvas);
@@ -172,7 +172,7 @@
     var(--diffs-fg, var(--text-strong)) 5%,
     var(--diffs-bg, var(--panel-raised))
   );
-  font-family: "InterVariable", Inter, sans-serif;
+  font-family: var(--font-ui);
   font-size: 11px;
   text-align: left;
   color: var(--text-dim);
@@ -233,7 +233,7 @@
     var(--diffs-fg, var(--text-strong)) 5%,
     var(--diffs-bg, var(--panel-raised))
   );
-  font-family: "InterVariable", Inter, sans-serif;
+  font-family: var(--font-ui);
   font-size: 11px;
 }
 .hunk-bar-label {
@@ -532,7 +532,7 @@
   border-radius: 8px 8px 0 0;
   background: var(--panel-raised);
   color: var(--muted);
-  font-family: "InterVariable", Inter, sans-serif;
+  font-family: var(--font-ui);
   font-size: 12px;
 }
 .conflict-card[data-focused] {

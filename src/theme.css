@@ -24,14 +24,18 @@
 @import "./styles/notifications.css";
 
 :root {
-  font-family: "InterVariable", Inter, sans-serif;
+  font-family: var(--font-ui);
   font-size: 13px;
   color: var(--text);
   background: var(--canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  --font-ui: "InterVariable", Inter, sans-serif;
   --mono: "IBM Plex Mono", monospace;
+  --row-branch: 30px;
+  --row-commit: 38.09375px;
+  --row-file: 34px;
 }
 
 :root,

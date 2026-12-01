@@ -247,22 +247,36 @@ function seedStorage(saved: SavedRepositories) {
 
 async function loadModules() {
   vi.resetModules();
-  const [App, appearance, overview, draftProtection, resolutionDrafts] =
-    await Promise.all([
-      import("../App"),
-      import("../appearance"),
-      import("../overview"),
-      import("../draftProtection"),
-      import("../resolutionDrafts"),
-      // App prefetches its lazy panes after launch; loading them here keeps a
-      // test from racing that prefetch when it opens a file.
-      import("../components/FileDiffPane"),
-      import("../components/ConflictResolver"),
-      import("../components/Code"),
-      import("../components/Hunk"),
-      import("../components/FilesChanged"),
-    ]);
-  return { App, appearance, overview, draftProtection, resolutionDrafts };
+  const [
+    App,
+    appearance,
+    overview,
+    draftProtection,
+    resolutionDrafts,
+    textDensity,
+  ] = await Promise.all([
+    import("../App"),
+    import("../appearance"),
+    import("../overview"),
+    import("../draftProtection"),
+    import("../resolutionDrafts"),
+    import("../textDensity"),
+    // App prefetches its lazy panes after launch; loading them here keeps a
+    // test from racing that prefetch when it opens a file.
+    import("../components/FileDiffPane"),
+    import("../components/ConflictResolver"),
+    import("../components/Code"),
+    import("../components/Hunk"),
+    import("../components/FilesChanged"),
+  ]);
+  return {
+    App,
+    appearance,
+    overview,
+    draftProtection,
+    resolutionDrafts,
+    textDensity,
+  };
 }
 
 type Modules = Awaited<ReturnType<typeof loadModules>>;
@@ -651,7 +665,10 @@ export async function mountApp(options: MountOptions = {}): Promise<Harness> {
   await act(async () => {
     root.render(
       <StrictMode>
-        <App initialTheme={modules.appearance.initializeAppearance()} />
+        <App
+          initialTheme={modules.appearance.initializeAppearance()}
+          initialText={modules.textDensity.initializeTextDensity()}
+        />
       </StrictMode>,
     );
   });

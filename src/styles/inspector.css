@@ -224,7 +224,7 @@
   --trees-focus-ring-width-override: 0px;
   --trees-border-color-override: var(--border);
   --trees-scrollbar-thumb-override: var(--scrollbar);
-  --trees-font-family-override: "InterVariable", Inter, sans-serif;
+  --trees-font-family-override: var(--font-ui);
   --trees-status-added-override: var(--success);
   --trees-status-deleted-override: var(--deleted);
   --trees-status-modified-override: var(--warning);
