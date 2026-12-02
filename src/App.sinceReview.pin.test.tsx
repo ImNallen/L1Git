@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { PullRequest, ReviewThread } from "./domain/pullRequest";
 import type { RangeFile } from "./domain/range";
 import { markOf } from "./domain/viewedFiles";
@@ -18,6 +18,8 @@ import {
 } from "./test/pullRequests";
 
 installHarness();
+
+const DAY = 86_400_000;
 
 const replayed = oid("5");
 const reviewed = { oid: oid("e"), at: at(3) };
@@ -146,42 +148,51 @@ const chips = () =>
   );
 
 it("opens at what changed since your review, and shows all changes in one click", async () => {
-  const app = await openFiles();
-  expect(tab("Files changed").textContent).toBe("Files changed1 new");
-  expect(toggle(/^Since your last review/).textContent).toBe(
-    "Since your last review1",
-  );
-  expect(toggle(/^Since your last review/).getAttribute("aria-pressed")).toBe(
-    "true",
-  );
-  expect(panel().querySelector(".since-reviewed")?.textContent).toMatch(
-    /^OYou reviewed eeeeeee .+ ago\.$/,
-  );
-  expect(place()).toBe("1 of 1");
-  expect(path()).toBe("src/a.ts");
-  expect(
-    get("complementary", "Pull request details").querySelector(
-      ".files-section h3",
-    )?.textContent,
-  ).toBe("Since your last review1 of 4+1−1");
-  expect(panel().querySelector(".files-toolbar")?.textContent).toContain(
-    "+1−1since your review",
-  );
-  expect(panel().querySelector(".files-next")?.textContent).toContain(
-    "That's everything new in this file.",
-  );
-  expect(app.bridge.log.filter(({ op }) => op === "sinceReview")).toMatchObject(
-    [{ base: "b".repeat(40), reviewed: oid("e"), head }],
-  );
+  // The fixture's times are fixed, so the age it shows depends on today.
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date(at(0)).getTime() + 2 * DAY,
+  });
+  try {
+    const app = await openFiles();
+    expect(tab("Files changed").textContent).toBe("Files changed1 new");
+    expect(toggle(/^Since your last review/).textContent).toBe(
+      "Since your last review1",
+    );
+    expect(toggle(/^Since your last review/).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(panel().querySelector(".since-reviewed")?.textContent).toMatch(
+      /^OYou reviewed eeeeeee .+ ago\.$/,
+    );
+    expect(place()).toBe("1 of 1");
+    expect(path()).toBe("src/a.ts");
+    expect(
+      get("complementary", "Pull request details").querySelector(
+        ".files-section h3",
+      )?.textContent,
+    ).toBe("Since your last review1 of 4+1−1");
+    expect(panel().querySelector(".files-toolbar")?.textContent).toContain(
+      "+1−1since your review",
+    );
+    expect(panel().querySelector(".files-next")?.textContent).toContain(
+      "That's everything new in this file.",
+    );
+    expect(
+      app.bridge.log.filter(({ op }) => op === "sinceReview"),
+    ).toMatchObject([{ base: "b".repeat(40), reviewed: oid("e"), head }]);
 
-  await app.click(toggle(/^All changes/));
-  expect(place(), "at the same file").toBe("1 of 4");
-  expect(path()).toBe("src/a.ts");
-  expect(panel().querySelector(".files-next")?.textContent).not.toContain(
-    "everything new",
-  );
-  await app.click(toggle(/^Since your last review/));
-  expect(place()).toBe("1 of 1");
+    await app.click(toggle(/^All changes/));
+    expect(place(), "at the same file").toBe("1 of 4");
+    expect(path()).toBe("src/a.ts");
+    expect(panel().querySelector(".files-next")?.textContent).not.toContain(
+      "everything new",
+    );
+    await app.click(toggle(/^Since your last review/));
+    expect(place()).toBe("1 of 1");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("shows what changed since your review in All files too", async () => {

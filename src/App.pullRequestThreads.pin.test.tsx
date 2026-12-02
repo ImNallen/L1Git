@@ -11,6 +11,8 @@ import { at, open, page, pull, tab, visit } from "./test/pullRequests";
 
 installHarness();
 
+const DAY = 86_400_000;
+
 const said = (id: string, by: string, body: string, hour = 3) => ({
   id,
   by,
@@ -116,40 +118,49 @@ const shown = () =>
 const row = (words: string) => get("button", new RegExp(words));
 
 it("lists every thread by file, one row each, with a count for each filter", async () => {
-  const app = await visit({ world });
-  await threadsOf(app);
-  expect(get("button", /^Threads/).textContent).toBe("Threads 3 open");
-  expect(
-    queryAll("button", undefined, get("group", "Show threads")).map(
-      (button) => [button.textContent, button.getAttribute("aria-pressed")],
-    ),
-  ).toEqual([
-    ["Open3", "true"],
-    ["Waiting on you1", "false"],
-    ["Outdated1", "false"],
-    ["Resolved2", "false"],
-  ]);
-  expect(shown()).toEqual([
-    [
-      "src/a.ts",
-      expect.stringMatching(
-        /^:1OYouDoes this run on every render\?1 reply1Waiting on you\d/,
+  // The fixture's times are fixed, so the age it shows depends on today.
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date(at(0)).getTime() + 2 * DAY,
+  });
+  try {
+    const app = await visit({ world });
+    await threadsOf(app);
+    expect(get("button", /^Threads/).textContent).toBe("Threads 3 open");
+    expect(
+      queryAll("button", undefined, get("group", "Show threads")).map(
+        (button) => [button.textContent, button.getAttribute("aria-pressed")],
       ),
-      expect.stringMatching(/^:9SsaraSays T1Open\d/),
-    ],
-    ["src/b.ts", expect.stringMatching(/^:5SsaraSays T3Outdated\d/)],
-  ]);
-  expect(document.querySelector(".threads-hidden")?.textContent).toBe(
-    "2 resolved threads are hidden.Show them",
-  );
+    ).toEqual([
+      ["Open3", "true"],
+      ["Waiting on you1", "false"],
+      ["Outdated1", "false"],
+      ["Resolved2", "false"],
+    ]);
+    expect(shown()).toEqual([
+      [
+        "src/a.ts",
+        expect.stringMatching(
+          /^:1OYouDoes this run on every render\?1 reply1Waiting on you\d/,
+        ),
+        expect.stringMatching(/^:9SsaraSays T1Open\d/),
+      ],
+      ["src/b.ts", expect.stringMatching(/^:5SsaraSays T3Outdated\d/)],
+    ]);
+    expect(document.querySelector(".threads-hidden")?.textContent).toBe(
+      "2 resolved threads are hidden.Show them",
+    );
 
-  await app.click(filter("Waiting on you"));
-  expect(shown()).toEqual([["src/a.ts", expect.stringMatching(/^:1OYou/)]]);
-  await app.click(filter("Open"));
-  await app.click(get("button", "Show them"));
-  expect(filter("Resolved").getAttribute("aria-pressed")).toBe("true");
-  expect(shown().map(([path]) => path)).toEqual(["src/a.ts", "src/c.ts"]);
-  expect(app.bridge.world.host.mutations).toEqual([]);
+    await app.click(filter("Waiting on you"));
+    expect(shown()).toEqual([["src/a.ts", expect.stringMatching(/^:1OYou/)]]);
+    await app.click(filter("Open"));
+    await app.click(get("button", "Show them"));
+    expect(filter("Resolved").getAttribute("aria-pressed")).toBe("true");
+    expect(shown().map(([path]) => path)).toEqual(["src/a.ts", "src/c.ts"]);
+    expect(app.bridge.world.host.mutations).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("opens a row to its comments, Reply, Show in diff and Resolve, and keeps it folded in place once resolved", async () => {
