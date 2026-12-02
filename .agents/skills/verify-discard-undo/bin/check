@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Checks the Discard/Undo model (model/DiscardUndo.tla) against L1 Git's code.
+#
+#   .agents/skills/verify-discard-undo/bin/check            anchors + every config
+#   .agents/skills/verify-discard-undo/bin/check anchors    anchors only (no Java)
+#   .agents/skills/verify-discard-undo/bin/check <config>   anchors + one config
+#   .agents/skills/verify-discard-undo/bin/check tools      print the pinned java and tla2tools.jar
+#
+# Exit 0: every anchor matches and every config gives its expected result.
+# Exit 1: something differs; the output says what and where to look.
+set -euo pipefail
+
+SKILL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ROOT="$(cd "$SKILL/../../.." && pwd -P)"
+OUT="${L1V_FORMAL_OUT:-$ROOT/.context/verify-discard-undo}"
+git -C "$ROOT" check-ignore -q .context/x 2>/dev/null || OUT="${L1V_FORMAL_OUT:-${TMPDIR:-/tmp}/verify-discard-undo}"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/l1git-formal"
+TLC_VERSION=1.7.4
+TLC_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+JRE_URL=https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz
+JRE_SHA256=848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260
+
+# name | PowerLoss | RedoSavesLogFirst | EntryFsyncedFirst | UndoFsyncsRestored | StoreWritesFsync | expected | what it shows
+# The code-* rows describe today's code (every fix FALSE); the rest switch fixes on.
+CONFIGS=(
+  "code-crash|FALSE|FALSE|FALSE|FALSE|FALSE|violated|today's code, kills and errors only: finding 1"
+  "code-power|TRUE|FALSE|FALSE|FALSE|FALSE|violated|today's code with power cuts: finding 2"
+  "fix1-crash|FALSE|TRUE|FALSE|FALSE|FALSE|holds|fix 1 is enough while the power stays on"
+  "fix1-power|TRUE|TRUE|FALSE|FALSE|FALSE|violated|fix 1 alone does not survive power cuts"
+  "fixes-but-2a|TRUE|TRUE|FALSE|TRUE|TRUE|violated|fix 2a (the entry is fsynced before the log names it) is needed"
+  "fixes-but-2b|TRUE|TRUE|TRUE|FALSE|TRUE|violated|fix 2b (undo fsyncs restored files) is needed"
+  "fixes-but-2c|TRUE|TRUE|TRUE|TRUE|FALSE|violated|fix 2c (store files fsynced before rename) is needed"
+  "all-fixes|TRUE|TRUE|TRUE|TRUE|TRUE|holds|with every fix the promise holds, power cuts included"
+)
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'check: %s\n' "$*" >&2; exit 2; }
+
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+
+java_bin() {
+  local java
+  for java in "${JAVA_HOME:+$JAVA_HOME/bin/java}" "$CACHE/jre/Contents/Home/bin/java" "$(command -v java || true)"; do
+    [[ -n "$java" && -x "$java" ]] || continue
+    # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
+    local major
+    major="$("$java" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p' | cut -d. -f1)"
+    [[ -n "$major" && "$major" -ge 11 ]] && { printf '%s' "$java"; return; }
+  done
+  if [[ "$(uname -s)/$(uname -m)" == "Darwin/arm64" ]]; then
+    say "check: fetching a pinned Temurin 21 JRE into $CACHE (one time)" >&2
+    mkdir -p "$CACHE"
+    curl -fsSL -o "$CACHE/jre.tar.gz" "$JRE_URL"
+    [[ "$(sha256 "$CACHE/jre.tar.gz")" == "$JRE_SHA256" ]] || die "JRE checksum mismatch"
+    rm -rf "$CACHE/jre" && mkdir -p "$CACHE/jre"
+    tar -xzf "$CACHE/jre.tar.gz" -C "$CACHE/jre" --strip-components=1
+    printf '%s' "$CACHE/jre/Contents/Home/bin/java"
+    return
+  fi
+  die "needs Java 11 or later on PATH or in JAVA_HOME (e.g. brew install openjdk@21, apt install openjdk-21-jre-headless)"
+}
+
+tlc_jar() {
+  local jar="$CACHE/tla2tools-$TLC_VERSION.jar"
+  if [[ ! -f "$jar" ]]; then
+    say "check: fetching TLC $TLC_VERSION into $CACHE (one time)" >&2
+    mkdir -p "$CACHE"
+    curl -fsSL -o "$jar.part" "https://github.com/tlaplus/tlaplus/releases/download/v$TLC_VERSION/tla2tools.jar"
+    mv "$jar.part" "$jar"
+  fi
+  [[ "$(sha256 "$jar")" == "$TLC_SHA256" ]] || die "TLC checksum mismatch: $jar"
+  printf '%s' "$jar"
+}
+
+anchors() {
+  node "$SKILL/bin/anchors.mjs" "$ROOT" "$SKILL/anchors.json"
+}
+
+run_config() {
+  local line="$1" java="$2" jar="$3"
+  IFS='|' read -r name power f1 f2a f2b f2c expected about <<<"$line"
+  local dir="$OUT/$name"
+  rm -rf "$dir" && mkdir -p "$dir"
+  cp "$SKILL/model/DiscardUndo.tla" "$SKILL/model/MC.tla" "$dir/"
+  cat >"$dir/MC.cfg" <<EOF
+SPECIFICATION Spec
+CONSTANTS
+    PathList <- TwoPaths
+    MaxRequests = 3
+    PowerLoss = $power
+    RedoSavesLogFirst = $f1
+    EntryFsyncedFirst = $f2a
+    UndoFsyncsRestored = $f2b
+    StoreWritesFsync = $f2c
+INVARIANT WorkIsNeverLost
+CHECK_DEADLOCK FALSE
+EOF
+  local result
+  (cd "$dir" && "$java" -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 \
+    -metadir "$dir/states" -config MC.cfg MC.tla >"$dir/tlc.out" 2>&1) || true
+  if grep -q "Model checking completed. No error has been found" "$dir/tlc.out"; then
+    result=holds
+  elif grep -q "Invariant WorkIsNeverLost is violated" "$dir/tlc.out"; then
+    result=violated
+  else
+    result=error
+  fi
+  local states
+  states="$(sed -n 's/^\([0-9,]*\) states generated, \([0-9,]*\) distinct states found.*/\2 distinct states/p' "$dir/tlc.out" | tail -1)"
+  if [[ "$result" == "$expected" ]]; then
+    say "ok    $name: $result as expected ($states) - $about"
+  else
+    say "DIFF  $name: $result, expected $expected ($states) - $about"
+    say "      TLC output: $dir/tlc.out"
+    return 1
+  fi
+  [[ "$result" == violated ]] && say "      path: $dir/tlc.out (read it with /statechart; see SKILL.md)"
+  return 0
+}
+
+main() {
+  command -v node >/dev/null || die "needs node on PATH"
+  local only="${1:-}" bad=0
+  if [[ "$only" == tools ]]; then
+    say "java=$(java_bin)"
+    say "tla2tools=$(tlc_jar)"
+    exit 0
+  fi
+  say "== anchors: does the code still have the shape the model describes?"
+  anchors || bad=1
+  [[ "$only" == anchors ]] && exit "$bad"
+  local java jar
+  java="$(java_bin)"
+  jar="$(tlc_jar)"
+  say "== TLC $TLC_VERSION on model/DiscardUndo.tla (output in $OUT)"
+  local line matched=""
+  for line in "${CONFIGS[@]}"; do
+    [[ -z "$only" || "$line" == "$only|"* ]] || continue
+    matched=1
+    run_config "$line" "$java" "$jar" || bad=1
+  done
+  [[ -n "$matched" ]] || die "no config named $only"
+  if [[ "$bad" == 0 ]]; then say "check: everything as expected"; else say "check: DIFFERENCES above; see SKILL.md, Reading a result"; fi
+  exit "$bad"
+}
+main "$@"

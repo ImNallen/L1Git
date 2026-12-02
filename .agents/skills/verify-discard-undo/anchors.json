@@ -1,0 +1,299 @@
+{
+  "anchors": [
+    {
+      "id": "discard-records-then-places",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "land",
+      "inOrder": [
+        "store\\.record_with\\(",
+        "capture\\(root, landing\\.path, &files, format!\\(\"\\{at\\}\\.before\"\\)\\)",
+        "unchanged\\(root, &discarded\\.path",
+        "place\\(\\s*root,",
+        "txn\\.commit_recorded\\(recorded"
+      ],
+      "model": "DiscardCopiesAFile, DiscardWritesRecord, DiscardSavesPending come before DiscardPlacesAFile, then DiscardConfirms",
+      "ifChanged": "reorder the discard steps in the model to match, then rerun"
+    },
+    {
+      "id": "discard-does-not-fsync (finding 2a)",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "land",
+      "absent": [
+        "\\.durable\\(\\)",
+        "sync_all",
+        "sync_data"
+      ],
+      "model": "nothing in land() fsyncs the copies before files are replaced (see record-with-does-not-fsync)",
+      "ifChanged": "a sync here runs after pending(), so a kill before it still leaves unsynced copies that a later Redo relies on: model the sync where it really is (it is not EntryFsyncedFirst), then update the code-* rows"
+    },
+    {
+      "id": "discard-refusal-paths",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "land",
+      "inOrder": [
+        "if placed == 0 \\{\\s*return Err\\(refusal\\);",
+        "discard\\.paths\\.truncate\\(placed\\)",
+        "recorded\\.replace\\(",
+        "txn\\.commit_recorded\\(recorded"
+      ],
+      "model": "DiscardRefusesAFile: nothing placed drops E; some placed confirms E"
+    },
+    {
+      "id": "record-with-order",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "record_with",
+      "inOrder": [
+        "let change = fill\\(",
+        "self\\.write\\(id, \"applied\\.json\"",
+        "self\\.write\\(id, \"change\\.json\"",
+        "self\\.pending\\(log, id, entry\\)"
+      ],
+      "model": "DiscardCopiesAFile, then DiscardWritesRecord, then DiscardSavesPending"
+    },
+    {
+      "id": "record-with-does-not-fsync (finding 2a)",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "record_with",
+      "absent": [
+        "durable",
+        "sync_all",
+        "sync_data"
+      ],
+      "model": "EntryFsyncedFirst = FALSE in the code-* rows of bin/check",
+      "ifChanged": "finding 2a may be fixed: check the sync covers copies, applied.json, change.json, log.json and the store folder before pending(), set EntryFsyncedFirst TRUE in the code-* rows, update expectations"
+    },
+    {
+      "id": "pending-saves-log",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "pending",
+      "inOrder": [
+        "log\\.with_pending\\(id\\)",
+        "self\\.save\\(&log\\)"
+      ],
+      "model": "DiscardSavesPending writes log.json (LogF = pending)"
+    },
+    {
+      "id": "store-writes-do-not-fsync (finding 2c)",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "save",
+      "inOrder": [
+        "fs::write\\(&temporary, bytes\\)",
+        "fs::rename\\(&temporary, self\\.dir\\.join\\(\"log\\.json\"\\)\\)"
+      ],
+      "absent": [
+        "sync_all",
+        "sync_data"
+      ],
+      "model": "every LogF write has data = StoreWritesFsync = FALSE",
+      "ifChanged": "finding 2c may be fixed for log.json; check write_file too, then set StoreWritesFsync TRUE in the code-* rows"
+    },
+    {
+      "id": "entry-writes-do-not-fsync (finding 2c)",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "write_file",
+      "inOrder": [
+        "fs::write\\(&temporary, bytes\\)",
+        "fs::rename\\(&temporary, file\\)"
+      ],
+      "absent": [
+        "sync_all",
+        "sync_data"
+      ],
+      "model": "every Record write has data = StoreWritesFsync = FALSE",
+      "ifChanged": "finding 2c may be fixed for entry files; check save too, then set StoreWritesFsync TRUE in the code-* rows"
+    },
+    {
+      "id": "settle-pending",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "settled_log",
+      "inOrder": [
+        "if let Some\\(id\\) = log\\.pending",
+        "self\\.landed\\(id, opened, deadline\\)",
+        "self\\.write\\(id, \"change\\.json\", &change\\)",
+        "log\\.pushed\\(id\\)",
+        "log\\.without_pending\\(\\)",
+        "self\\.save\\(&log\\)"
+      ],
+      "model": "L1GitSettlesPending"
+    },
+    {
+      "id": "settle-keeps-a-discard",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "landed",
+      "inOrder": [
+        "let Some\\(change\\) = self\\.read_if_present::<Change>\\(id, \"change\\.json\"\\)\\? else",
+        "Err\\(history_changed\\(\\)\\)",
+        "if change\\.keeps_overwritten_files\\(\\) \\{\\s*return Ok\\(Some\\(change\\)\\);"
+      ],
+      "model": "L1GitSettlesPending pushes a pending discard whose record is readable; otherwise no step (history_changed)"
+    },
+    {
+      "id": "discard-keeps-overwritten-files",
+      "file": "crates/git-core/src/write/change.rs",
+      "fn": "keeps_overwritten_files",
+      "inOrder": [
+        "Self::Discard\\(_\\) => true"
+      ],
+      "model": "L1GitSettlesPending treats a pending discard as landed"
+    },
+    {
+      "id": "push-drops-redo-side",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "pushed",
+      "inOrder": [
+        "self\\.entries\\[\\.\\.self\\.entries\\.len\\(\\) - self\\.undone\\]",
+        "entries\\.push\\(id\\)",
+        "undone: 0"
+      ],
+      "model": "YouWriteSomethingElse: a new entry drops E from the redo side",
+      "ifChanged": "if the redo side survives a new write now, YouWriteSomethingElse no longer drops E; rewrite it and recheck finding 1"
+    },
+    {
+      "id": "confirm-saves-then-forgets",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "confirm_checked",
+      "inOrder": [
+        "self\\.log\\.pushed\\(self\\.id\\)",
+        "self\\.store\\.save\\(&done\\)",
+        "self\\.store\\.forget\\(&done\\)"
+      ],
+      "model": "DiscardConfirms; YouWriteSomethingElse saves the log, then removes E's folder"
+    },
+    {
+      "id": "forget-removes-unlisted-entries",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "forget",
+      "inOrder": [
+        "log\\.entries\\.contains\\(&id\\) \\|\\| log\\.pending == Some\\(id\\)",
+        "fs::remove_dir_all\\(name\\.path\\(\\)\\)"
+      ],
+      "absent": [
+        "sync_all",
+        "sync_data"
+      ],
+      "model": "YouWriteSomethingElse: Copy(p) and Record become none once E is not listed"
+    },
+    {
+      "id": "step-checks-position",
+      "file": "crates/git-core/src/write/mod.rs",
+      "fn": "step",
+      "inOrder": [
+        "store\\.record_of\\(id\\)",
+        "log\\.position\\(id, direction\\)",
+        "Position::Elsewhere => return Err\\(store::history_changed\\(\\)\\)",
+        "change\\.step\\(&repo, store, &store\\.entry\\(id\\), step, direction, deadline\\)"
+      ],
+      "model": "YouUndo needs E on the undo side (pushed); YouRedo needs it on the redo side (undone)"
+    },
+    {
+      "id": "discard-step-saves-log-after-placing (finding 1)",
+      "file": "crates/git-core/src/write/change.rs",
+      "fn": "step",
+      "inOrder": [
+        "Self::Discard\\(change\\) => \\{\\s*let txn = Txn::begin\\(repo, deadline\\)\\?;\\s*discard::step\\(&txn, entry, change, direction\\)\\?\\.finish\\(txn, store, step, self\\)"
+      ],
+      "model": "RedoPlacesAFile before RedoSaves, and StepRefusesAFile returns before any save: RedoSavesLogFirst = FALSE",
+      "ifChanged": "finding 1 may be fixed: model the new order (RedoSavesLogFirst or a new action), set the code-* rows, update expectations"
+    },
+    {
+      "id": "finish-saves-stepped-log",
+      "file": "crates/git-core/src/write/change.rs",
+      "fn": "finish",
+      "inOrder": [
+        "Self::AlreadyThere => \\{\\s*store\\.save\\(step\\.log\\(\\)\\)\\?;",
+        "Self::Staged => Ok\\(Some\\(txn\\.commit_step\\(store, step, change\\)\\?\\)\\)"
+      ],
+      "model": "UndoSaves (AlreadyThere) and RedoSaves (Staged -> commit_step)"
+    },
+    {
+      "id": "commit-step-publishes-then-saves",
+      "file": "crates/git-core/src/write/txn.rs",
+      "fn": "commit_step",
+      "inOrder": [
+        "self\\.publish\\(change\\)\\?",
+        "let _ = store\\.save\\(step\\.log\\(\\)\\)"
+      ],
+      "model": "RedoSaves comes after the files are placed; a failed save is like StepRefusesAFile"
+    },
+    {
+      "id": "discard-step",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "step",
+      "inOrder": [
+        "place_step\\(txn, &rows, entry, change, direction\\)\\?",
+        "if direction == Direction::Undo \\{\\s*return Ok\\(Restored::AlreadyThere\\);",
+        "Ok\\(Restored::Staged\\)"
+      ],
+      "model": "Undo ends in UndoSaves, Redo in RedoSaves"
+    },
+    {
+      "id": "check-files-skips-and-refuses",
+      "file": "crates/git-core/src/write/files.rs",
+      "fn": "check_files",
+      "inOrder": [
+        "if at\\(to\\)\\? \\{\\s*continue;",
+        "if !at\\(from\\)\\?"
+      ],
+      "model": "YouUndo / YouRedo: HoldsBefore and HoldsAfter decide which paths are placed; a path holding neither refuses the step"
+    },
+    {
+      "id": "place-checked-order (finding 2b)",
+      "file": "crates/git-core/src/write/files.rs",
+      "fn": "place_checked",
+      "inOrder": [
+        "prepare\\(&placement\\.to, files, &temporary\\)",
+        "unchanged\\(root, &placement\\.path, &placement\\.stat\\)\\?",
+        "place\\(root, id, &placement\\.path, &placement\\.to, temporary\\)\\?",
+        "\\(_, Direction::Redo\\) => stopped\\(error, words\\.redone\\)"
+      ],
+      "absent": [
+        "sync_all",
+        "sync_data",
+        "durable"
+      ],
+      "model": "UndoPlacesAFile / RedoPlacesAFile one path at a time; StepRefusesAFile; UndoFsyncsRestored = FALSE",
+      "ifChanged": "finding 2b may be fixed if restored files are fsynced before rename: set UndoFsyncsRestored TRUE in the code-* rows and update expectations"
+    },
+    {
+      "id": "prepare-copies-without-fsync",
+      "file": "crates/git-core/src/write/files.rs",
+      "fn": "prepare",
+      "inOrder": [
+        "fs::copy\\(files\\.join\\(copy\\), temporary\\)"
+      ],
+      "absent": [
+        "sync_all",
+        "sync_data"
+      ],
+      "model": "UndoPlacesAFile writes the restored file with data not on disk (UndoFsyncsRestored = FALSE)"
+    },
+    {
+      "id": "place-renames",
+      "file": "crates/git-core/src/write/files.rs",
+      "fn": "place",
+      "inOrder": [
+        "fs::remove_file\\(&file\\)",
+        "fs::rename\\(prepared, &file\\)"
+      ],
+      "absent": [
+        "sync_all",
+        "sync_data"
+      ],
+      "model": "DiscardPlacesAFile / UndoPlacesAFile / RedoPlacesAFile are one rename (one metadata change)"
+    },
+    {
+      "id": "capture-copies-without-fsync",
+      "file": "crates/git-core/src/write/files.rs",
+      "fn": "copy_private",
+      "inOrder": [
+        "create_new\\(true\\)",
+        "io::copy\\("
+      ],
+      "absent": [
+        "sync_all",
+        "sync_data"
+      ],
+      "model": "DiscardCopiesAFile writes Copy(p) with its data not on disk"
+    }
+  ]
+}

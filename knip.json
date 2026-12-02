@@ -1,6 +1,8 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
+    ".agents/skills/verify-discard-undo/bin/anchors.mjs",
+    ".agents/skills/verify-discard-undo/model/view.mjs",
     "scripts/fit-theme-palette.mjs",
     "scripts/graph-intro.ts",
     "scripts/updater-harness.mjs",
