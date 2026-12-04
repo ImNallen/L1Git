@@ -40,20 +40,33 @@ pub(crate) fn root(path: &str, deadline: Deadline) -> Result<PathBuf, Repository
             "Choose a repository directory, not a file.",
         ));
     }
-    let bare = git::run(&path, &["rev-parse", "--is-bare-repository"], deadline)?;
-    if !bare.status.success() {
+    let found = git::run(
+        &path,
+        &["rev-parse", "--is-bare-repository", "--show-toplevel"],
+        deadline,
+    )?;
+    if !found.status.success() && found.stdout.is_empty() {
         return Err(RepositoryError::new(
             ErrorKind::NotRepository,
             "This folder is not inside a Git repository. Choose a repository or one of its subfolders.",
         ));
     }
-    if git::line(&bare.stdout) == "true" {
+    let (bare, top) = match found.stdout.iter().position(|byte| *byte == b'\n') {
+        Some(end) => (&found.stdout[..end], &found.stdout[end + 1..]),
+        None => (found.stdout.as_slice(), [].as_slice()),
+    };
+    if bare == b"true" {
         return Err(RepositoryError::new(
             ErrorKind::BareRepository,
             "Bare repositories are not supported yet. Choose a working copy of this repository.",
         ));
     }
-    let top = git::read(&path, &["rev-parse", "--show-toplevel"], deadline)?;
+    // Inside a `.git` directory there is no top level, and this reports why.
+    let top = if found.status.success() {
+        top.to_vec()
+    } else {
+        git::read(&path, &["rev-parse", "--show-toplevel"], deadline)?
+    };
     let top = std::str::from_utf8(top.strip_suffix(b"\n").unwrap_or(&top))
         .map_err(|_| non_utf8_repository())?;
     canonical(top)
@@ -106,8 +119,13 @@ pub(crate) fn canonical(path: &str) -> Result<PathBuf, RepositoryError> {
 }
 
 pub(crate) fn head(path: &Path, deadline: Deadline) -> Result<Head, RepositoryError> {
-    let symbolic = git::run(path, &["symbolic-ref", "--quiet", "HEAD"], deadline)?;
-    let target = git::run(path, &["rev-parse", "--verify", "HEAD^{commit}"], deadline)?;
+    let (symbolic, target) = thread::scope(|scope| {
+        let symbolic =
+            scope.spawn(|| git::run(path, &["symbolic-ref", "--quiet", "HEAD"], deadline));
+        let target = git::run(path, &["rev-parse", "--verify", "HEAD^{commit}"], deadline);
+        (joined(symbolic), target)
+    });
+    let (symbolic, target) = (symbolic?, target?);
     match (symbolic.status.success(), target.status.success()) {
         (true, true) => Ok(Head::Attached {
             reference: git::line(&symbolic.stdout),
@@ -126,22 +144,7 @@ pub(crate) fn head(path: &Path, deadline: Deadline) -> Result<Head, RepositoryEr
     }
 }
 
-fn branches(
-    path: &Path,
-    remote_names: &[&str],
-    deadline: Deadline,
-) -> Result<Vec<Branch>, RepositoryError> {
-    let output = git::read(
-        path,
-        &[
-            "for-each-ref",
-            "--sort=refname",
-            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
-            "refs/heads/",
-            "refs/remotes/",
-        ],
-        deadline,
-    )?;
+fn branches(output: &[u8], remote_names: &[&str]) -> Result<Vec<Branch>, RepositoryError> {
     let mut branches = Vec::new();
     for row in output
         .split(|byte| *byte == b'\n')
@@ -392,29 +395,41 @@ fn read_refs(
     root: &Path,
     deadline: Deadline,
 ) -> Result<(RepositoryRefs, Vec<Remote>), RepositoryError> {
-    let (head, branches, tags, stashes, submodules) = thread::scope(|scope| {
+    let (head, remotes, listed, tags, stashes, submodules) = thread::scope(|scope| {
         let head = scope.spawn(|| head(root, deadline));
+        let listed = scope.spawn(|| {
+            git::read(
+                root,
+                &[
+                    "for-each-ref",
+                    "--sort=refname",
+                    "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
+                    "refs/heads/",
+                    "refs/remotes/",
+                ],
+                deadline,
+            )
+        });
         let tags = scope.spawn(|| tags(root, deadline));
         let stashes = scope.spawn(|| stashes(root, deadline));
         let submodules = scope.spawn(|| submodules(root, deadline));
-        let branches = remotes::read(root, deadline).and_then(|remotes| {
-            let names = remotes
-                .iter()
-                .map(|remote| remote.name.as_str())
-                .collect::<Vec<_>>();
-            let branches = branches(root, &names, deadline)?;
-            Ok((remotes, branches))
-        });
+        let remotes = remotes::read(root, deadline);
         (
             joined(head),
-            branches,
+            remotes,
+            joined(listed),
             joined(tags),
             joined(stashes),
             joined(submodules),
         )
     });
     let head = head?;
-    let (remotes, branches) = branches?;
+    let remotes = remotes?;
+    let names = remotes
+        .iter()
+        .map(|remote| remote.name.as_str())
+        .collect::<Vec<_>>();
+    let branches = branches(&listed?, &names)?;
     let name = display_name(root);
     let root = utf8(root)?;
     let refs = RepositoryRefs {
@@ -555,6 +570,10 @@ pub(crate) fn snapshot_within(
     deadline: Deadline,
 ) -> Result<RepositorySnapshot, RepositoryError> {
     let root = root(path, deadline)?;
+    let (refs, worktrees) = thread::scope(|scope| {
+        let worktrees = scope.spawn(|| worktrees(&root, deadline));
+        (read_refs(&root, deadline), joined(worktrees))
+    });
     let (
         RepositoryRefs {
             root: root_text,
@@ -566,8 +585,8 @@ pub(crate) fn snapshot_within(
             submodules,
         },
         remotes,
-    ) = read_refs(&root, deadline)?;
-    let worktrees = worktrees(&root, deadline)?;
+    ) = refs?;
+    let worktrees = worktrees?;
     let limit = format!("--max-count={}", history.saturating_add(1));
     let mut args = vec!["log", COMMIT_FORMAT, "-z", &limit];
     args.extend(history_walk(&head, &worktrees));
