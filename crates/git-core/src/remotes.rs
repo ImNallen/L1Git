@@ -1,8 +1,9 @@
 use crate::{
     GitHubRepository, Remote, RepositoryError,
     git::{self, Deadline},
+    repository::joined,
 };
-use std::path::Path;
+use std::{collections::HashMap, path::Path, thread};
 use url::Url;
 
 pub(crate) fn names(path: &Path, deadline: Deadline) -> Result<Vec<String>, RepositoryError> {
@@ -11,13 +12,40 @@ pub(crate) fn names(path: &Path, deadline: Deadline) -> Result<Vec<String>, Repo
 }
 
 pub(crate) fn read(path: &Path, deadline: Deadline) -> Result<Vec<Remote>, RepositoryError> {
-    names(path, deadline)?
+    let (names, urls) = thread::scope(|scope| {
+        let urls = scope.spawn(|| {
+            git::run(
+                path,
+                &["config", "--null", "--get-regexp", r"^remote\..*\.url$"],
+                deadline,
+            )
+        });
+        (names(path, deadline), joined(urls))
+    });
+    let (names, urls) = (names?, urls?);
+    // Each record is `remote.<name>.url`, a newline and the value. The last
+    // value wins, as with `git config --get`.
+    let mut by_name = HashMap::new();
+    for record in urls.stdout.split(|byte| *byte == 0) {
+        let (key, value) = match record.iter().position(|byte| *byte == b'\n') {
+            Some(end) => (&record[..end], &record[end + 1..]),
+            None => (record, [].as_slice()),
+        };
+        if let Some(name) = key
+            .strip_prefix(b"remote.")
+            .and_then(|key| key.strip_suffix(b".url"))
+        {
+            by_name.insert(name, value);
+        }
+    }
+    Ok(names
         .into_iter()
         .map(|name| {
-            let (url, github) = display_url(&raw_url(path, &name, deadline)?);
-            Ok(Remote { name, url, github })
+            let raw = git::text(by_name.get(name.as_bytes()).copied().unwrap_or_default());
+            let (url, github) = display_url(&raw);
+            Remote { name, url, github }
         })
-        .collect()
+        .collect())
 }
 
 pub(crate) fn raw_url(

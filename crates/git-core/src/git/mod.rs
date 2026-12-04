@@ -28,8 +28,38 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The Git that `git` on `PATH` names. On macOS `/usr/bin/git` is an xcrun
+/// shim that adds milliseconds to every spawn, so this skips to the Git it runs.
+fn program() -> &'static Path {
+    #[cfg(target_os = "macos")]
+    {
+        static DEVELOPER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let first = std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join("git"))
+                .find(|git| git.is_file())
+        });
+        if first.as_deref() == Some(Path::new("/usr/bin/git")) {
+            return DEVELOPER.get_or_init(|| {
+                Command::new("/usr/bin/xcrun")
+                    .args(["--find", "git"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .and_then(|output| String::from_utf8(output.stdout).ok())
+                    .map(|found| std::path::PathBuf::from(found.trim_end()))
+                    .filter(|git| git.is_file())
+                    .unwrap_or_else(|| "git".into())
+            });
+        }
+    }
+    Path::new("git")
+}
+
 fn base(path: &Path, lazy_fetch: bool) -> Command {
-    let mut command = Command::new("git");
+    let mut command = Command::new(program());
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);
