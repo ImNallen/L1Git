@@ -803,7 +803,10 @@ fn history_follows_a_commit_in_a_detached_worktree() {
         &["worktree", "add", "--detach", detached.to_str().unwrap()],
     );
     assert_eq!(history(fixture.path()), [initial.as_str()]);
-    git(&detached, &["commit", "--allow-empty", "-m", "detached only"]);
+    git(
+        &detached,
+        &["commit", "--allow-empty", "-m", "detached only"],
+    );
     let tip = git(&detached, &["rev-parse", "HEAD"]);
     assert_eq!(history(fixture.path()), [tip.as_str(), initial.as_str()]);
 }
