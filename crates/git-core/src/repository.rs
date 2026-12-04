@@ -1,12 +1,14 @@
 use crate::{
     Base, Branch, Commit, Comparison, ErrorKind, Head, Remote, RepositoryError, RepositoryRefs,
-    RepositorySnapshot, Stash, Submodule, Tag, Worktree,
+    RepositorySnapshot, Squash, Stash, Submodule, Tag, Worktree,
     git::{self, Deadline, LocalRead},
     remotes,
 };
 use std::{
+    collections::BTreeMap,
     panic,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     thread,
 };
 
@@ -564,15 +566,41 @@ pub fn snapshot_with_history(
     snapshot_within(path, history, Deadline::of(LocalRead::Snapshot))
 }
 
+/// Everything History depends on. Commit IDs hash their content, so the
+/// same walk from the same refs always lists the same commits.
+#[derive(PartialEq)]
+struct HistoryKey {
+    args: Vec<String>,
+    head: Head,
+    branches: Vec<Branch>,
+    tags: Vec<Tag>,
+}
+
+#[derive(Clone)]
+struct History {
+    commits: Vec<Commit>,
+    squashes: Vec<Squash>,
+    truncated: bool,
+}
+
+/// The latest History of each repository, reused until a ref moves.
+static HISTORIES: Mutex<BTreeMap<PathBuf, (HistoryKey, History)>> = Mutex::new(BTreeMap::new());
+
 pub(crate) fn snapshot_within(
     path: &str,
     history: usize,
     deadline: Deadline,
 ) -> Result<RepositorySnapshot, RepositoryError> {
     let root = root(path, deadline)?;
-    let (refs, worktrees) = thread::scope(|scope| {
+    let (refs, worktrees, shallow) = thread::scope(|scope| {
         let worktrees = scope.spawn(|| worktrees(&root, deadline));
-        (read_refs(&root, deadline), joined(worktrees))
+        let shallow =
+            scope.spawn(|| git::read(&root, &["rev-parse", "--is-shallow-repository"], deadline));
+        (
+            read_refs(&root, deadline),
+            joined(worktrees),
+            joined(shallow),
+        )
     });
     let (
         RepositoryRefs {
@@ -591,11 +619,47 @@ pub(crate) fn snapshot_within(
     let mut args = vec!["log", COMMIT_FORMAT, "-z", &limit];
     args.extend(history_walk(&head, &worktrees));
     args.push("--");
-    let mut commits = parse_commits(&git::read(&root, &args, deadline)?)?;
-    let history_truncated = commits.len() > history;
-    commits.truncate(history);
-    // A partial clone lacks the blobs to diff, so it shows no squash merges.
-    let squashes = squashes(&root, &commits, deadline).unwrap_or_default();
+    // Deepening a shallow clone adds history without moving a ref.
+    let reusable = shallow.is_ok_and(|output| output == b"false\n");
+    let key = HistoryKey {
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        head: head.clone(),
+        branches: branches.clone(),
+        tags: tags.clone(),
+    };
+    let cached = HISTORIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&root)
+        .filter(|(cached, _)| reusable && *cached == key)
+        .map(|(_, loaded)| loaded.clone());
+    let History {
+        commits,
+        squashes,
+        truncated,
+    } = match cached {
+        Some(loaded) => loaded,
+        None => {
+            let mut commits = parse_commits(&git::read(&root, &args, deadline)?)?;
+            let truncated = commits.len() > history;
+            commits.truncate(history);
+            // A partial clone lacks the blobs to diff, so it shows no squash merges.
+            let squashes = squashes(&root, &commits, deadline);
+            let reusable = reusable && squashes.is_ok();
+            let loaded = History {
+                commits,
+                squashes: squashes.unwrap_or_default(),
+                truncated,
+            };
+            if reusable {
+                HISTORIES
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(root.clone(), (key, loaded.clone()));
+            }
+            loaded
+        }
+    };
     Ok(RepositorySnapshot {
         root: root_text,
         name,
@@ -608,7 +672,7 @@ pub(crate) fn snapshot_within(
         remotes,
         commits,
         squashes,
-        history_truncated,
+        history_truncated: truncated,
     })
 }
 

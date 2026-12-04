@@ -703,6 +703,55 @@ fn larger_history_reads_extend_the_same_topological_list() {
     assert_eq!(read(10), (joined[..10].to_vec(), true));
 }
 
+fn history(path: &str) -> Vec<String> {
+    snapshot(path)
+        .unwrap()
+        .commits
+        .into_iter()
+        .map(|commit| commit.oid)
+        .collect()
+}
+
+#[test]
+fn history_follows_every_ref_change_between_snapshots() {
+    let fixture = Fixture::new();
+    let first = fixture.commit("file", "one", "first");
+    assert_eq!(history(fixture.path()), [first.as_str()]);
+    let second = fixture.commit("file", "two", "second");
+    assert_eq!(history(fixture.path()), [second.as_str(), first.as_str()]);
+    git(&fixture.repo, &["reset", "--hard", "HEAD~"]);
+    assert_eq!(history(fixture.path()), [first.as_str()]);
+    git(&fixture.repo, &["tag", "kept", &second]);
+    assert_eq!(history(fixture.path()), [second.as_str(), first.as_str()]);
+    git(&fixture.repo, &["tag", "-d", "kept"]);
+    git(&fixture.repo, &["branch", "side", &second]);
+    assert_eq!(history(fixture.path()), [second.as_str(), first.as_str()]);
+    git(&fixture.repo, &["branch", "-D", "side"]);
+    assert_eq!(history(fixture.path()), [first.as_str()]);
+}
+
+#[test]
+fn history_grows_when_a_shallow_clone_deepens() {
+    let fixture = Fixture::new();
+    let first = fixture.commit("file", "one", "first");
+    let second = fixture.commit("file", "two", "second");
+    let source = url::Url::from_file_path(fixture.repo.canonicalize().unwrap()).unwrap();
+    let clone = fixture._directory.path().join("shallow");
+    git(
+        fixture._directory.path(),
+        &[
+            "clone",
+            "--depth=1",
+            source.as_str(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let clone = clone.to_str().unwrap();
+    assert_eq!(history(clone), [second.as_str()]);
+    git(Path::new(clone), &["fetch", "--deepen=1"]);
+    assert_eq!(history(clone), [second.as_str(), first.as_str()]);
+}
+
 #[test]
 fn pairs_a_squash_merged_branch_with_its_squash_commit_only() {
     let fixture = Fixture::new();
