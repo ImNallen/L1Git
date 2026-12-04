@@ -586,6 +586,69 @@ fn history_includes_commits_only_a_detached_worktree_reaches() {
     );
 }
 
+/// The snapshot starts only from tags outside every other start. Every commit
+/// here has the same date, so Git keeps the starts in the order it got them.
+#[test]
+fn history_lists_what_git_walks_from_every_branch_tag_and_head() {
+    let fixture = Fixture::new();
+    let initial = fixture.commit("file", "one", "initial");
+    git(&fixture.repo, &["tag", "-a", "-m", "old", "v0", &initial]);
+    git(&fixture.repo, &["switch", "-c", "side"]);
+    let side = fixture.commit("side", "one", "side");
+    git(&fixture.repo, &["switch", "main"]);
+    let second = fixture.commit("file", "two", "second");
+    git(
+        &fixture.repo,
+        &["merge", "--no-ff", "-m", "merge side", "side"],
+    );
+    git(&fixture.repo, &["tag", "on-side", &side]);
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/main", &second],
+    );
+    let tree = git(&fixture.repo, &["rev-parse", "HEAD^{tree}"]);
+    for (name, parent) in [("orphan", &second), ("z-orphan", &initial)] {
+        let message = format!("only {name} reaches this");
+        let commit = git(
+            &fixture.repo,
+            &["commit-tree", &tree, "-p", parent, "-m", &message],
+        );
+        git(&fixture.repo, &["tag", "-a", "-m", name, name, &commit]);
+    }
+    let detached = fixture._directory.path().join("detached");
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            detached.to_str().unwrap(),
+            &side,
+        ],
+    );
+    git(
+        &detached,
+        &["commit", "--allow-empty", "-m", "detached only"],
+    );
+    let tip = git(&detached, &["rev-parse", "HEAD"]);
+    let walked = git(
+        &fixture.repo,
+        &[
+            "log",
+            "--topo-order",
+            "--format=%H",
+            "--branches",
+            "--remotes",
+            "--tags",
+            "HEAD",
+            &tip,
+            "--",
+        ],
+    );
+    assert_eq!(walked.lines().count(), 7);
+    assert_eq!(history(fixture.path()), walked.lines().collect::<Vec<_>>());
+}
+
 #[test]
 fn history_keeps_the_newest_commits_across_branches_and_flags_truncation() {
     let fixture = Fixture::new();
@@ -728,6 +791,21 @@ fn history_follows_every_ref_change_between_snapshots() {
     assert_eq!(history(fixture.path()), [second.as_str(), first.as_str()]);
     git(&fixture.repo, &["branch", "-D", "side"]);
     assert_eq!(history(fixture.path()), [first.as_str()]);
+}
+
+#[test]
+fn history_follows_a_commit_in_a_detached_worktree() {
+    let fixture = Fixture::new();
+    let initial = fixture.commit("file", "one", "initial");
+    let detached = fixture._directory.path().join("detached");
+    git(
+        &fixture.repo,
+        &["worktree", "add", "--detach", detached.to_str().unwrap()],
+    );
+    assert_eq!(history(fixture.path()), [initial.as_str()]);
+    git(&detached, &["commit", "--allow-empty", "-m", "detached only"]);
+    let tip = git(&detached, &["rev-parse", "HEAD"]);
+    assert_eq!(history(fixture.path()), [tip.as_str(), initial.as_str()]);
 }
 
 #[test]

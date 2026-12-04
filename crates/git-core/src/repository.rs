@@ -5,13 +5,14 @@ use crate::{
     remotes,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     panic,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     thread,
 };
 
+mod commit_graph;
 mod compare;
 mod search;
 mod squashes;
@@ -572,6 +573,7 @@ pub fn snapshot_with_history(
 struct HistoryKey {
     args: Vec<String>,
     head: Head,
+    detached: Vec<String>,
     branches: Vec<Branch>,
     tags: Vec<Tag>,
 }
@@ -617,13 +619,14 @@ pub(crate) fn snapshot_within(
     let worktrees = worktrees?;
     let limit = format!("--max-count={}", history.saturating_add(1));
     let mut args = vec!["log", COMMIT_FORMAT, "-z", &limit];
-    args.extend(history_walk(&head, &worktrees));
+    args.extend(history_walk(&head, &worktrees, Tags::Outside));
     args.push("--");
     // Deepening a shallow clone adds history without moving a ref.
     let reusable = shallow.is_ok_and(|output| output == b"false\n");
     let key = HistoryKey {
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         head: head.clone(),
+        detached: detached_heads(&worktrees).map(str::to_owned).collect(),
         branches: branches.clone(),
         tags: tags.clone(),
     };
@@ -640,7 +643,10 @@ pub(crate) fn snapshot_within(
     } = match cached {
         Some(loaded) => loaded,
         None => {
-            let mut commits = parse_commits(&git::read(&root, &args, deadline)?)?;
+            let outside = outside_tags(&root, &head, &branches, &tags, &worktrees, deadline)?;
+            let starts = history_starts(&head, &worktrees, &outside);
+            let mut commits =
+                parse_commits(&git::read_with_input(&root, &args, starts, deadline)?)?;
             let truncated = commits.len() > history;
             commits.truncate(history);
             // A partial clone lacks the blobs to diff, so it shows no squash merges.
@@ -676,24 +682,112 @@ pub(crate) fn snapshot_within(
     })
 }
 
+/// Which tags History starts from.
+enum Tags {
+    /// Every tag, as `--tags`.
+    All,
+    /// Only the tags outside every other start, read on stdin.
+    Outside,
+}
+
 /// The `git log` arguments that walk History: newest first in topological
 /// order, from every branch, remote branch and tag, HEAD unless it is unborn,
-/// and each detached worktree's HEAD. Search walks the same way, so a match's
-/// position is its index in the snapshot's commits.
-fn history_walk<'a>(head: &Head, worktrees: &'a [Worktree]) -> Vec<&'a str> {
-    let mut args = vec!["--topo-order", "--branches", "--remotes", "--tags"];
+/// and each detached worktree's HEAD. With `Tags::Outside` the walk reads
+/// the tags, HEAD and the detached heads on stdin, from `history_starts`.
+///
+/// Search walks the same way, so a match's position is its index in the
+/// snapshot's commits. A tag inside another start's history adds no commit,
+/// and Git sorts the starts by date before it walks, so dropping that tag
+/// keeps the order. `--topo-order` first walks down to its oldest start,
+/// though, so an old release tag costs a walk of nearly every commit.
+fn history_walk<'a>(head: &Head, worktrees: &'a [Worktree], tags: Tags) -> Vec<&'a str> {
+    let mut args = vec!["--topo-order", "--branches", "--remotes"];
+    if let Tags::Outside = tags {
+        args.push("--stdin");
+        return args;
+    }
+    args.push("--tags");
     if !matches!(head, Head::Unborn { .. }) {
         args.push("HEAD");
     }
-    args.extend(
-        worktrees
-            .iter()
-            .filter_map(|worktree| match &worktree.head {
-                Head::Detached { oid } => Some(oid.as_str()),
-                _ => None,
-            }),
-    );
+    args.extend(detached_heads(worktrees));
     args
+}
+
+fn detached_heads(worktrees: &[Worktree]) -> impl Iterator<Item = &str> {
+    worktrees
+        .iter()
+        .filter_map(|worktree| match &worktree.head {
+            Head::Detached { oid } => Some(oid.as_str()),
+            _ => None,
+        })
+}
+
+/// The stdin of a `Tags::Outside` walk, in the order `--tags`, HEAD and the
+/// detached heads come in on its command line.
+fn history_starts(head: &Head, worktrees: &[Worktree], outside: &[&str]) -> Vec<u8> {
+    let head = (!matches!(head, Head::Unborn { .. })).then_some("HEAD");
+    let mut input = Vec::new();
+    for start in outside
+        .iter()
+        .copied()
+        .chain(head)
+        .chain(detached_heads(worktrees))
+    {
+        input.extend_from_slice(start.as_bytes());
+        input.push(b'\n');
+    }
+    input
+}
+
+/// How many commits one `for-each-ref` checks tags against. Windows limits a
+/// command line to 32,767 characters, and each takes 52.
+const TIPS_PER_READ: usize = 256;
+
+/// The commits of the tags that no branch, remote branch, HEAD or detached
+/// HEAD reaches, in refname order as `--tags` lists them.
+fn outside_tags<'a>(
+    root: &Path,
+    head: &'a Head,
+    branches: &'a [Branch],
+    tags: &'a [Tag],
+    worktrees: &'a [Worktree],
+    deadline: Deadline,
+) -> Result<Vec<&'a str>, RepositoryError> {
+    let head = match head {
+        Head::Attached { oid, .. } | Head::Detached { oid } => Some(oid.as_str()),
+        Head::Unborn { .. } => None,
+    };
+    let mut tips: Vec<&str> = branches
+        .iter()
+        .map(|branch| match branch {
+            Branch::Local { oid, .. } | Branch::Remote { oid, .. } => oid.as_str(),
+        })
+        .chain(head)
+        .chain(detached_heads(worktrees))
+        .collect();
+    tips.sort_unstable();
+    tips.dedup();
+    let mut outside: Vec<&Tag> = tags.iter().collect();
+    for chunk in tips.chunks(TIPS_PER_READ) {
+        if outside.is_empty() {
+            break;
+        }
+        let flags: Vec<String> = chunk
+            .iter()
+            .map(|tip| format!("--no-merged={tip}"))
+            .collect();
+        let mut args = vec!["for-each-ref", "--format=%(refname)"];
+        args.extend(flags.iter().map(String::as_str));
+        args.push("refs/tags/");
+        let output = git::read(root, &args, deadline)?;
+        let unmerged: HashSet<&[u8]> = output
+            .split(|byte| *byte == b'\n')
+            .filter(|row| !row.is_empty())
+            .collect();
+        outside.retain(|tag| unmerged.contains(tag.reference.as_bytes()));
+    }
+    Ok(outside.into_iter().map(|tag| tag.oid.as_str()).collect())
 }
 
 pub(super) fn joined<T>(handle: thread::ScopedJoinHandle<'_, T>) -> T {
