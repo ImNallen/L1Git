@@ -1,4 +1,4 @@
-use super::{head, history_walk, root, worktrees};
+use super::{Tags, head, history_walk, root, worktrees};
 use crate::{
     HistoryMatch, HistoryMatches, Oid, RepositoryError,
     git::{self, Deadline, LocalRead},
@@ -34,7 +34,7 @@ pub(crate) fn search_history_within(
     let head = head(&root, deadline)?;
     let worktrees = worktrees(&root, deadline)?;
     let mut args = vec!["log", "-z", "--format=%H%x00%an%x00%ae%x00%B"];
-    args.extend(history_walk(&head, &worktrees));
+    args.extend(history_walk(&head, &worktrees, Tags::All));
     args.push("--");
     let (found, succeeded) = git::run_objects_reading(&root, &args, deadline, move |stdout| {
         Ok(matches_in(&mut BufReader::new(stdout), &needle))

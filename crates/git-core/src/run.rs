@@ -15,7 +15,7 @@ use crate::{
     range::{range_files_within, range_patch_within, range_patches_within, since_review_within},
     repository::{
         commit_detail_within, file_patch_within, line_stats_within, refs_within,
-        search_history_within, snapshot_within,
+        search_history_within,
     },
     status::worktree_patch_within,
     write::merged_within,
@@ -323,11 +323,9 @@ pub fn run(coordinator: &Coordinator, request: Request) -> Result<Response, Repo
         Request::RebaseAbort { path, of, head } => {
             Response::RebaseAbort(coordinator.abort_rebase(&path, &of, &head)?)
         }
-        Request::Snapshot { path, history } => Response::Snapshot(snapshot_within(
-            &path,
-            history,
-            deadline(LocalRead::Snapshot),
-        )?),
+        Request::Snapshot { path, history } => {
+            Response::Snapshot(coordinator.snapshot(&path, history)?)
+        }
         Request::SearchHistory { path, query } => Response::SearchHistory(search_history_within(
             &path,
             &query,

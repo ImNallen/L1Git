@@ -59,6 +59,7 @@ pub(crate) enum LocalWrite {
     UndoRebase,
     RedoRebase,
     RefreshIndex,
+    WriteCommitGraph,
     CreateWorktree,
     RemoveWorktree,
     TryPullRequest,
@@ -93,6 +94,7 @@ impl LocalWrite {
             | Self::Undo
             | Self::Redo => 120,
             Self::RefreshIndex => 30,
+            Self::WriteCommitGraph => 600,
             Self::Discard => 300,
             Self::MergeStart
             | Self::MergeFinish
@@ -172,6 +174,7 @@ impl LocalWrite {
             Self::UndoRebase => "Undoing the rebase",
             Self::RedoRebase => "Redoing the rebase",
             Self::RefreshIndex => "Refreshing the index",
+            Self::WriteCommitGraph => "Writing the commit-graph",
             Self::CreateWorktree => "Creating the worktree",
             Self::RemoveWorktree => "Removing the worktree",
             Self::TryPullRequest => "Checking out the pull request",
@@ -224,6 +227,7 @@ impl LocalWrite {
             | Self::RedoReplay
             | Self::RedoRebase => "l1git redo",
             Self::RefreshIndex => "l1git refresh",
+            Self::WriteCommitGraph => "l1git commit-graph",
             Self::CreateWorktree => "l1git worktree add",
             Self::RemoveWorktree => "l1git worktree remove",
             Self::TryPullRequest => "l1git pull request try",
@@ -246,6 +250,7 @@ impl LocalWrite {
             | Self::Undo
             | Self::Redo
             | Self::RefreshIndex => "The index is unchanged.",
+            Self::WriteCommitGraph => "Git reads history without one.",
             Self::Commit
             | Self::Amend
             | Self::EditMessage
