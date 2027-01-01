@@ -766,6 +766,101 @@ fn larger_history_reads_extend_the_same_topological_list() {
     assert_eq!(read(10), (joined[..10].to_vec(), true));
 }
 
+#[test]
+fn history_without_a_commit_graph_matches_git_topo_order() {
+    let fixture = Fixture::new();
+    git_dated(
+        &fixture.repo,
+        &["commit", "--allow-empty", "-m", "base"],
+        b"",
+        "1700000100 +0000",
+    );
+    git(&fixture.repo, &["checkout", "-b", "side"]);
+    git_dated(
+        &fixture.repo,
+        &["commit", "--allow-empty", "-m", "side"],
+        b"",
+        "1700000400 +0000",
+    );
+    git(&fixture.repo, &["checkout", "main"]);
+    git_dated(
+        &fixture.repo,
+        &["commit", "--allow-empty", "-m", "main"],
+        b"",
+        "1700000200 +0000",
+    );
+    git_dated(
+        &fixture.repo,
+        &["merge", "--no-ff", "side", "-m", "merge"],
+        b"",
+        "1700000500 +0000",
+    );
+    git_dated(
+        &fixture.repo,
+        &["commit", "--allow-empty", "-m", "later parent"],
+        b"",
+        "1700000600 +0000",
+    );
+    // A child dated before its parent still has to stay behind that parent.
+    git_dated(
+        &fixture.repo,
+        &["commit", "--allow-empty", "-m", "older child"],
+        b"",
+        "1700000300 +0000",
+    );
+    assert!(!fixture.repo.join(".git/objects/info/commit-graph").exists());
+    assert!(
+        !fixture
+            .repo
+            .join(".git/objects/info/commit-graphs")
+            .exists()
+    );
+    let walked = git(
+        &fixture.repo,
+        &[
+            "log",
+            "--topo-order",
+            "--format=%H",
+            "--branches",
+            "--remotes",
+            "HEAD",
+            "--",
+        ],
+    );
+    let walked: Vec<&str> = walked.lines().collect();
+    let dated = git(
+        &fixture.repo,
+        &[
+            "log",
+            "--format=%H",
+            "--branches",
+            "--remotes",
+            "HEAD",
+            "--",
+        ],
+    );
+    assert_ne!(walked, dated.lines().collect::<Vec<_>>());
+    assert_eq!(history(fixture.path()), walked);
+    let page = snapshot_with_history(fixture.path(), 2).unwrap();
+    assert_eq!(
+        page.commits
+            .iter()
+            .map(|commit| commit.oid.as_str())
+            .collect::<Vec<_>>(),
+        walked[..2]
+    );
+    assert!(page.history_truncated);
+    let rest = snapshot_with_history(fixture.path(), walked.len()).unwrap();
+    assert_eq!(
+        rest.commits
+            .iter()
+            .map(|commit| commit.oid.as_str())
+            .collect::<Vec<_>>(),
+        walked
+    );
+    assert!(!rest.history_truncated);
+}
+
 fn history(path: &str) -> Vec<String> {
     snapshot(path)
         .unwrap()
