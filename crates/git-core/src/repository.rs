@@ -5,7 +5,7 @@ use crate::{
     remotes,
 };
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     panic,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
@@ -617,9 +617,10 @@ pub(crate) fn snapshot_within(
         remotes,
     ) = refs?;
     let worktrees = worktrees?;
+    let graph = commit_graph::ready(&root, deadline)?;
     let limit = format!("--max-count={}", history.saturating_add(1));
     let mut args = vec!["log", COMMIT_FORMAT, "-z", &limit];
-    args.extend(history_walk(&head, &worktrees, Tags::Outside));
+    args.extend(history_walk(&head, &worktrees, Tags::Outside, graph));
     args.push("--");
     // Deepening a shallow clone adds history without moving a ref.
     let reusable = shallow.is_ok_and(|output| output == b"false\n");
@@ -645,8 +646,11 @@ pub(crate) fn snapshot_within(
         None => {
             let outside = outside_tags(&root, &head, &branches, &tags, &worktrees, deadline)?;
             let starts = history_starts(&head, &worktrees, &outside);
-            let mut commits =
-                parse_commits(&git::read_with_input(&root, &args, starts, deadline)?)?;
+            let mut commits = if graph {
+                parse_commits(&git::read_with_input(&root, &args, starts, deadline)?)?
+            } else {
+                read_without_graph(&root, &head, &worktrees, starts, history, deadline)?
+            };
             let truncated = commits.len() > history;
             commits.truncate(history);
             // A partial clone lacks the blobs to diff, so it shows no squash merges.
@@ -690,18 +694,149 @@ enum Tags {
     Outside,
 }
 
+/// Reads the newest `history` commits without a commit-graph. Git's
+/// `--topo-order` would parse every reachable commit first, so this reads a
+/// date-ordered window, sorts it the way Git sorts `--topo-order`, and doubles
+/// the window until that first page stops changing.
+fn read_without_graph(
+    root: &Path,
+    head: &Head,
+    worktrees: &[Worktree],
+    starts: Vec<u8>,
+    history: usize,
+    deadline: Deadline,
+) -> Result<Vec<Commit>, RepositoryError> {
+    let want = history.saturating_add(1);
+    let mut window = want.max(1);
+    let mut previous: Option<Vec<String>> = None;
+    loop {
+        let limit = format!("--max-count={window}");
+        let mut args = vec!["log", COMMIT_FORMAT, "-z", &limit];
+        args.extend(history_walk(head, worktrees, Tags::Outside, false));
+        args.push("--");
+        let loaded = parse_commits(&git::read_with_input(
+            root,
+            &args,
+            starts.clone(),
+            deadline,
+        )?)?;
+        let complete = loaded.len() < window;
+        let sorted = topological(loaded)?;
+        let page: Vec<String> = sorted
+            .iter()
+            .take(want)
+            .map(|commit| commit.oid.clone())
+            .collect();
+        if complete || previous.as_ref() == Some(&page) && !page_open(&sorted, want) {
+            return Ok(sorted);
+        }
+        previous = Some(page);
+        window = window.checked_mul(2).ok_or_else(git::malformed)?;
+    }
+}
+
+/// Sorts commits the way `git log --topo-order` does: no parent before its
+/// children, and a parent becomes ready only after every child in the list
+/// has been taken. The ready list is last-in, first-out, and the first tips
+/// stay in the order Git listed them.
+fn topological(commits: Vec<Commit>) -> Result<Vec<Commit>, RepositoryError> {
+    let positions: HashMap<&str, usize> = commits
+        .iter()
+        .enumerate()
+        .map(|(position, commit)| (commit.oid.as_str(), position))
+        .collect();
+    let mut indegree = vec![1_usize; commits.len()];
+    for commit in &commits {
+        for parent in &commit.parents {
+            if let Some(&parent) = positions.get(parent.as_str()) {
+                indegree[parent] += 1;
+            }
+        }
+    }
+    let mut stack: Vec<usize> = indegree
+        .iter()
+        .enumerate()
+        .filter_map(|(index, degree)| (*degree == 1).then_some(index))
+        .collect();
+    stack.reverse();
+    let mut order = Vec::with_capacity(commits.len());
+    while let Some(index) = stack.pop() {
+        for parent in &commits[index].parents {
+            let Some(parent) = positions.get(parent.as_str()).copied() else {
+                continue;
+            };
+            if indegree[parent] == 0 {
+                continue;
+            }
+            indegree[parent] -= 1;
+            if indegree[parent] == 1 {
+                stack.push(parent);
+            }
+        }
+        indegree[index] = 0;
+        order.push(index);
+    }
+    if order.len() != commits.len() {
+        return Err(git::malformed());
+    }
+    let mut slots: Vec<Option<Commit>> = commits.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|index| slots[index].take().ok_or_else(git::malformed))
+        .collect()
+}
+
+/// Whether a commit outside the window could still enter the first `want`
+/// places. That can happen when every child seen so far is already in that
+/// page.
+fn page_open(sorted: &[Commit], want: usize) -> bool {
+    let page: HashSet<&str> = sorted
+        .iter()
+        .take(want)
+        .map(|commit| commit.oid.as_str())
+        .collect();
+    let inside: HashSet<&str> = sorted.iter().map(|commit| commit.oid.as_str()).collect();
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for commit in sorted {
+        for parent in &commit.parents {
+            children
+                .entry(parent.as_str())
+                .or_default()
+                .push(commit.oid.as_str());
+        }
+    }
+    sorted.iter().take(want).any(|commit| {
+        commit.parents.iter().any(|parent| {
+            !inside.contains(parent.as_str())
+                && children
+                    .get(parent.as_str())
+                    .is_some_and(|kids| kids.iter().all(|kid| page.contains(kid)))
+        })
+    })
+}
+
 /// The `git log` arguments that walk History: newest first in topological
 /// order, from every branch, remote branch and tag, HEAD unless it is unborn,
 /// and each detached worktree's HEAD. With `Tags::Outside` the walk reads
 /// the tags, HEAD and the detached heads on stdin, from `history_starts`.
+/// `topo` is false when the caller will sort a date-ordered window itself.
 ///
 /// Search walks the same way, so a match's position is its index in the
 /// snapshot's commits. A tag inside another start's history adds no commit,
 /// and Git sorts the starts by date before it walks, so dropping that tag
 /// keeps the order. `--topo-order` first walks down to its oldest start,
 /// though, so an old release tag costs a walk of nearly every commit.
-fn history_walk<'a>(head: &Head, worktrees: &'a [Worktree], tags: Tags) -> Vec<&'a str> {
-    let mut args = vec!["--topo-order", "--branches", "--remotes"];
+fn history_walk<'a>(
+    head: &Head,
+    worktrees: &'a [Worktree],
+    tags: Tags,
+    topo: bool,
+) -> Vec<&'a str> {
+    let mut args = Vec::new();
+    if topo {
+        args.push("--topo-order");
+    }
+    args.extend(["--branches", "--remotes"]);
     if let Tags::Outside = tags {
         args.push("--stdin");
         return args;
