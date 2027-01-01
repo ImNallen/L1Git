@@ -33,6 +33,13 @@ export async function snapshot(path: string, history: number) {
   return (await run({ op: "snapshot", path, history })).data;
 }
 
+export async function waitForCommitGraph(
+  root: RepositoryRoot,
+  signal: AbortSignal,
+) {
+  await run({ op: "waitForCommitGraph", path: root }, signal);
+}
+
 /** Searches the whole history, not only the loaded commits. */
 export async function searchHistory(path: RepositoryRoot, query: string) {
   return (await run({ op: "searchHistory", path, query })).data;
@@ -95,8 +102,18 @@ export async function fileHistory(
   path: RepositoryRoot,
   oid: Oid,
   file: string,
+  signal: AbortSignal,
 ) {
-  return (await run({ op: "fileHistory", path, oid, file })).data;
+  const read = crypto.randomUUID();
+  const cancel = () => {
+    run({ op: "cancelFileHistory", read }).catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return (await run({ op: "fileHistory", path, oid, file, read })).data;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }
 
 export async function blame(path: RepositoryRoot, oid: Oid, file: string) {

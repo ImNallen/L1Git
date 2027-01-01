@@ -224,6 +224,7 @@ fn file_history_and_blame_stop_at_their_deadlines() {
                 path: path.clone(),
                 oid: oid.clone(),
                 file: file.clone(),
+                read: "read".into(),
             },
             "Reading this file's history took longer than 1 ms",
         ),

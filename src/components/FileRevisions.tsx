@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { FileX2, LoaderCircle, TriangleAlert } from "lucide-react";
+import { FileX2, TriangleAlert } from "lucide-react";
 import { File, Virtualizer } from "@pierre/diffs/react";
 import type { LineAnnotation } from "@pierre/diffs/react";
 import focusStyles from "../styles/focus.css?inline";
@@ -23,6 +23,7 @@ import type { Read } from "../useRead";
 import { patchText } from "../domain/fileSides";
 import { Diff } from "./FilePatchView";
 import type { DiffStyle } from "./FilePatchView";
+import { Reading } from "./Reading";
 
 /** A file as it is in one commit. */
 export type Revision = { root: RepositoryRoot; oid: Oid; path: string };
@@ -37,8 +38,9 @@ export function FileHistory({
   ...look
 }: { revision: Revision } & Look) {
   const { root, oid, path } = revision;
-  const [history, retry] = useRead(JSON.stringify([root, oid, path]), () =>
-    repositories.fileHistory(root, oid, path),
+  const [history, retry] = useRead(
+    JSON.stringify([root, oid, path]),
+    (signal) => repositories.fileHistory(root, oid, path, signal),
   );
   if (history.kind !== "ready")
     return <Pending read={history} what="history" onRetry={retry} />;
@@ -316,13 +318,8 @@ function Pending({
   what: string;
   onRetry: () => void;
 }) {
-  if (read.kind === "loading")
-    return (
-      <div className="file-diff-empty" role="status">
-        <LoaderCircle size={23} className="spin" />
-        <p>Reading this file's {what}…</p>
-      </div>
-    );
+  if (read.kind === "loading") return null;
+  if (read.kind === "slow") return <Reading what={`this file's ${what}`} />;
   return <ReadProblem error={read.error} onRetry={onRetry} />;
 }
 

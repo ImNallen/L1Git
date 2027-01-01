@@ -26,7 +26,10 @@ export function workspaceView({
   fileDiff,
 }: Pick<WorkspaceApi, "workspace" | "current" | "fileDiff">): WorkspaceView {
   const snapshot = current?.snapshot ?? null;
-  const opening = workspace.kind === "opening" ? workspace : null;
+  const opening =
+    workspace.kind === "opening" || workspace.kind === "slow"
+      ? workspace
+      : null;
   const shown = snapshot
     ? { root: snapshot.root, name: snapshot.name }
     : opening && { root: opening.path, name: opening.name };
@@ -35,7 +38,7 @@ export function workspaceView({
     settled: workspace.kind === "ready" ? workspace.snapshot : null,
     shown,
     opening,
-    busy: workspace.kind === "loading" || workspace.kind === "opening",
+    busy: workspace.kind === "loading" || opening !== null,
     fileOpen: fileDiff.kind !== "closed",
     activePath:
       shown?.root ?? (workspace.kind === "error" ? workspace.path : null),

@@ -3,6 +3,9 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
 };
 use tempfile::TempDir;
 
@@ -25,7 +28,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 struct Repo {
     _temp: TempDir,
     root: PathBuf,
-    coordinator: Coordinator,
+    coordinator: Arc<Coordinator>,
 }
 
 impl Repo {
@@ -57,11 +60,11 @@ impl Repo {
         Self {
             _temp: temp,
             root,
-            coordinator,
+            coordinator: Arc::new(coordinator),
         }
     }
 
-    fn open(&self, path: &Path) {
+    fn read_snapshot(&self, path: &Path) {
         let request = Request::Snapshot {
             path: path.to_str().unwrap().into(),
             history: 10,
@@ -70,7 +73,25 @@ impl Repo {
             panic!("expected a snapshot");
         };
         assert_eq!(snapshot.commits.len(), 3);
+    }
+
+    fn open(&self, path: &Path) {
+        self.read_snapshot(path);
         self.coordinator.wait_for_refreshes();
+    }
+
+    fn wait_for_graph(&self, path: &Path) {
+        let (sent, answered) = mpsc::channel();
+        let coordinator = Arc::clone(&self.coordinator);
+        let path = path.to_str().unwrap().to_owned();
+        thread::spawn(move || {
+            sent.send(run(&coordinator, Request::WaitForCommitGraph { path }))
+                .unwrap();
+        });
+        let answer = answered
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the wait never ended");
+        assert!(matches!(answer, Ok(Response::WaitForCommitGraph)));
     }
 
     fn info(&self) -> PathBuf {
@@ -139,4 +160,38 @@ fn a_repository_that_turned_commit_graphs_off_gets_none() {
     let repo = Repo::new(&[("core.commitGraph", "false")]);
     repo.open(&repo.root);
     assert!(repo.graph_files().is_empty());
+}
+
+#[test]
+fn waiting_for_the_graph_ends_once_it_is_on_disk() {
+    let repo = Repo::new(&[]);
+    repo.read_snapshot(&repo.root);
+    repo.wait_for_graph(&repo.root);
+    assert_eq!(repo.graph_files(), ["commit-graphs"]);
+    git(&repo.root, &["commit-graph", "verify"]);
+    repo.read_snapshot(&repo.root);
+    repo.wait_for_graph(&repo.root);
+}
+
+#[test]
+fn a_repository_that_never_opened_has_no_graph_to_wait_for() {
+    let repo = Repo::new(&[]);
+    repo.wait_for_graph(&repo.root);
+    assert!(repo.graph_files().is_empty());
+}
+
+#[test]
+fn waiting_ends_when_the_write_fails_or_is_not_needed() {
+    let locked = Repo::new(&[]);
+    let chain = locked.info().join("commit-graphs");
+    fs::create_dir_all(&chain).unwrap();
+    fs::write(chain.join("commit-graph-chain.lock"), "").unwrap();
+    locked.read_snapshot(&locked.root);
+    locked.wait_for_graph(&locked.root);
+    assert!(!chain.join("commit-graph-chain").exists());
+
+    let off = Repo::new(&[("core.commitGraph", "false")]);
+    off.read_snapshot(&off.root);
+    off.wait_for_graph(&off.root);
+    assert!(off.graph_files().is_empty());
 }

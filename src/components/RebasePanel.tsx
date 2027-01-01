@@ -285,7 +285,7 @@ function RebaseReviewDialog({
         </button>
       </div>
       <h1 id={title}>Rebase onto {shortRef(onto)}</h1>
-      {review.kind === "loading" && <p>Reading both branches…</p>}
+      {review.kind === "slow" && <p>Reading both branches…</p>}
       {review.kind === "error" && <p role="alert">{review.error.message}</p>}
       {refusal &&
         refusal !== (review.kind === "error" && review.error.message) && (

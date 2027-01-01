@@ -20,6 +20,7 @@ import type { Compare, Comparison } from "./domain/comparison";
 import { latestReader } from "./latestReader";
 import { oneReadPerKey } from "./oneReadPerKey";
 import { browserStorage } from "./persisted";
+import { useSlow } from "./slow";
 import {
   emptyCatalog,
   forget,
@@ -79,12 +80,14 @@ export function freshSnapshot(workspace: Workspace): RepositorySnapshot | null {
 }
 
 /**
- * `opening` reads a repository with nothing to show yet. `loading` rereads
+ * `opening` reads a repository with nothing to show yet, and turns `slow` once
+ * that has taken long enough to say so. `loading` rereads
  * one while its last snapshot stays on screen.
  */
 export type Workspace =
   | { kind: "empty" }
   | { kind: "opening"; path: RepositoryRoot; name: string }
+  | { kind: "slow"; path: RepositoryRoot; name: string }
   | { kind: "loading"; path: RepositoryRoot; previous: ReadyWorkspace }
   | { kind: "error"; path: RepositoryRoot; error: Problem }
   | ReadyWorkspace;
@@ -111,6 +114,7 @@ type FileKey = { root: RepositoryRoot; path: string } & (
 export type FileDiffState =
   | { kind: "closed" }
   | ({ kind: "loading" } & FileKey)
+  | ({ kind: "slow" } & FileKey)
   | ({
       kind: "ready";
       patch: WorktreePatch;
@@ -176,10 +180,20 @@ export function useWorkspace() {
   const catalogRef = useRef(catalog);
   const [persistenceError, setPersistenceError] = useState(saved.error);
   const [workspace, setWorkspace] = useState<Workspace>({ kind: "empty" });
+  useSlow(
+    workspace.kind === "opening" ? workspace : null,
+    setWorkspace,
+    (opening): Workspace => ({ ...opening, kind: "slow" }),
+  );
   const [selection, setSelection] = useState<Selection | null>(null);
   const [detail, setDetail] = useState<DetailState>({ kind: "empty" });
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [fileDiff, setFileDiff] = useState<FileDiffState>({ kind: "closed" });
+  useSlow(
+    fileDiff.kind === "loading" ? fileDiff : null,
+    setFileDiff,
+    (loading): FileDiffState => ({ ...loading, kind: "slow" }),
+  );
   const [compare, setCompare] = useState<Compare | null>(null);
   const [pendingOpen, setPendingOpen] = useState<{
     root: RepositoryRoot;
@@ -202,7 +216,9 @@ export function useWorkspace() {
         : null;
   const root = current?.snapshot.root ?? null;
   const activeRoot =
-    workspace.kind === "loading" || workspace.kind === "opening"
+    workspace.kind === "loading" ||
+    workspace.kind === "opening" ||
+    workspace.kind === "slow"
       ? workspace.path
       : root;
   const activeCompare =
@@ -293,7 +309,12 @@ export function useWorkspace() {
         const name =
           catalogRef.current.entries.find((entry) => entry.root === path)
             ?.name ?? path;
-        setWorkspace({ kind: "opening", path, name });
+        setWorkspace((shown) =>
+          (shown.kind === "opening" || shown.kind === "slow") &&
+          shown.path === path
+            ? shown
+            : { kind: "opening", path, name },
+        );
         setSelection(remembered);
       }
       await readSnapshot(path, true, previous);
@@ -329,7 +350,7 @@ export function useWorkspace() {
   };
 
   const refresh = async () => {
-    if (workspace.kind === "opening") {
+    if (workspace.kind === "opening" || workspace.kind === "slow") {
       await selectRepository(workspace.path);
       return;
     }

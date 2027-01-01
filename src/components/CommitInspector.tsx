@@ -14,7 +14,6 @@ import {
   ChevronRight,
   FolderGit2,
   GitCommitHorizontal,
-  LoaderCircle,
 } from "lucide-react";
 import { initials } from "../domain/author";
 import { sameComparison } from "../domain/comparison";
@@ -34,6 +33,7 @@ import type { UserSelection } from "../shell/navigation";
 import type { CommitPlacement } from "../shell/useHistoryPane";
 import { ChangedFileTree, changeStatuses } from "./ChangedFileTree";
 import { inProgress, operationWords } from "../domain/inProgress";
+import { WhenSlow } from "./Reading";
 import { RefBadge } from "./RefBadges";
 import { shortOid } from "../domain/shortOid";
 import { MetaRow } from "./InspectorParts";
@@ -211,10 +211,11 @@ export function CommitInspector({
   ) : (
     <div className="inspector-empty">
       {selection ? (
-        <>
-          <LoaderCircle size={23} className="spin" />
-          <p>{compare ? "Reading comparison…" : "Reading commit…"}</p>
-        </>
+        <WhenSlow>
+          <p role="status">
+            {compare ? "Reading comparison…" : "Reading commit…"}
+          </p>
+        </WhenSlow>
       ) : (
         <>
           <GitCommitHorizontal size={30} />

@@ -323,7 +323,7 @@ function ReplayReviewDialog({
         </button>
       </div>
       <h1 id={title}>{action} this commit</h1>
-      {review.kind === "loading" && <p>Reading the commit and its branch…</p>}
+      {review.kind === "slow" && <p>Reading the commit and its branch…</p>}
       {review.kind === "error" && <p role="alert">{review.error.message}</p>}
       {refusal &&
         refusal.message !==

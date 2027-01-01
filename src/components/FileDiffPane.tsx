@@ -9,7 +9,7 @@ import { prepareDiffMotion } from "./diffMotion";
 import { ConflictResolver } from "./ConflictResolver";
 import type { WritesView } from "../useWrites";
 import type { Ref } from "react";
-import { FileX2, LoaderCircle, TriangleAlert } from "lucide-react";
+import { FileX2, TriangleAlert } from "lucide-react";
 import type { Appearance } from "../themes/palette";
 import type { Oid, SubmoduleState } from "../domain/repository";
 import { clampMessage, conflictLabels } from "../domain/worktree";
@@ -20,6 +20,7 @@ import { patchText } from "../domain/fileSides";
 import { Diff } from "./FilePatchView";
 import type { DiffStyle, Parts } from "./FilePatchView";
 import { FileBlame, FileHistory } from "./FileRevisions";
+import { Reading } from "./Reading";
 import { revisionOf } from "./revision";
 import { shortOid } from "../domain/shortOid";
 
@@ -232,11 +233,8 @@ export function FileDiffPane({
           selectable={selectable}
           onSelectCommit={onSelectCommit}
         />
-      ) : state.kind === "loading" ? (
-        <div className="file-diff-empty" role="status">
-          <LoaderCircle size={23} className="spin" />
-          <p>Reading changes…</p>
-        </div>
+      ) : state.kind === "loading" ? null : state.kind === "slow" ? (
+        <Reading what="changes" />
       ) : state.kind === "error" ? (
         <div className="file-diff-empty">
           {state.error.kind === "gitFailed" ? (

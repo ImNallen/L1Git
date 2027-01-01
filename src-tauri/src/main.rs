@@ -25,7 +25,12 @@ async fn repository_run(
     activity: tauri::State<'_, Arc<activity::RepositoryActivity>>,
     request: Request,
 ) -> Result<Response, RepositoryError> {
-    let permit = activity.admit().map_err(git_failed)?;
+    // This wait holds no work of its own, and an install may stop the write it
+    // watches, as quitting does.
+    let permit = match request {
+        Request::WaitForCommitGraph { .. } => None,
+        _ => Some(activity.admit().map_err(git_failed)?),
+    };
     let coordinator = Arc::clone(&coordinator);
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;

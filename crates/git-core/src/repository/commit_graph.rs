@@ -2,15 +2,33 @@ use super::snapshot_within;
 use crate::{
     Coordinator, RepositoryError, RepositorySnapshot,
     git::{self, LocalRead, LocalWrite, WriteDeadline},
+    sync::lock_ignoring_poison,
 };
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Condvar, Mutex},
 };
 
-/// The roots whose commit-graph this process has checked.
-static CHECKED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// The roots whose commit-graph this process has checked, and whether the
+/// background write that started is still running.
+static CHECKED: Mutex<BTreeMap<PathBuf, GraphWrite>> = Mutex::new(BTreeMap::new());
+static ENDED: Condvar = Condvar::new();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GraphWrite {
+    Running,
+    Ended,
+}
+
+struct EndsOnDrop(PathBuf);
+
+impl Drop for EndsOnDrop {
+    fn drop(&mut self) {
+        lock_ignoring_poison(&CHECKED).insert(self.0.clone(), GraphWrite::Ended);
+        ENDED.notify_all();
+    }
+}
 
 impl Coordinator {
     /// Reads the snapshot, then writes a commit-graph in the background the
@@ -25,17 +43,30 @@ impl Coordinator {
     ) -> Result<RepositorySnapshot, RepositoryError> {
         let snapshot = snapshot_within(path, history, self.deadline(LocalRead::Snapshot))?;
         let root = PathBuf::from(&snapshot.root);
-        let first = CHECKED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(root.clone());
+        let mut first = false;
+        lock_ignoring_poison(&CHECKED)
+            .entry(root.clone())
+            .or_insert_with(|| {
+                first = true;
+                GraphWrite::Running
+            });
         if first {
             let deadline = self.write_deadline(LocalWrite::WriteCommitGraph);
+            let writing = EndsOnDrop(root);
             self.refresh_later(move |_| {
-                let _ = write_if_missing(&root, deadline);
+                let _ = write_if_missing(&writing.0, deadline);
             });
         }
         Ok(snapshot)
+    }
+
+    /// Blocks until the write that opening `root` started has ended, whether
+    /// or not it wrote a commit-graph. `root` is a snapshot's own root, and
+    /// one that never opened has nothing to wait for.
+    pub fn wait_for_commit_graph(&self, root: &str) {
+        drop(ENDED.wait_while(lock_ignoring_poison(&CHECKED), |checked| {
+            checked.get(Path::new(root)) == Some(&GraphWrite::Running)
+        }));
     }
 }
 
