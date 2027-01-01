@@ -906,6 +906,77 @@ fn detail_preserves_message_paths_and_first_parent_merge_policy() {
     assert_eq!(detail.files.len(), 1);
     assert_eq!(detail.files[0].path, "a\tfile\n.txt");
     assert_eq!(detail.files[0].status, ChangeStatus::Added);
+    let TargetDetail::Commit { message, .. } = detail.target else {
+        panic!("a commit target");
+    };
+    assert_eq!(message, "merge\n");
+}
+
+#[test]
+fn detail_keeps_empty_encoded_and_trailing_commit_messages() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["config", "commit.gpgsign", "false"]);
+    fixture.commit("base", "base", "base");
+
+    fs::write(fixture.repo.join("empty"), "empty").unwrap();
+    git(&fixture.repo, &["add", "empty"]);
+    git(
+        &fixture.repo,
+        &["commit", "--allow-empty-message", "-m", ""],
+    );
+    let empty = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(message_of(&empty, fixture.path()), "");
+
+    fs::write(fixture.repo.join("trail"), "trail").unwrap();
+    git(&fixture.repo, &["add", "trail"]);
+    git_with_input(&fixture.repo, &["commit", "-F", "-"], b"trail\n\n\n");
+    let trail = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(message_of(&trail, fixture.path()), "trail\n");
+
+    git(
+        &fixture.repo,
+        &["config", "i18n.commitEncoding", "ISO-8859-1"],
+    );
+    fs::write(fixture.repo.join("latin"), "latin").unwrap();
+    git(&fixture.repo, &["add", "latin"]);
+    let mut commit = Command::new("git");
+    commit
+        .arg("-C")
+        .arg(&fixture.repo)
+        .args(["commit", "-F", "-"])
+        .env("GIT_AUTHOR_NAME", "Ada")
+        .env("GIT_AUTHOR_EMAIL", "ada@example.test")
+        .env("GIT_COMMITTER_NAME", "Ada")
+        .env("GIT_COMMITTER_EMAIL", "ada@example.test")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = commit.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"caf\xe9\n\nna\xefve\n")
+        .unwrap();
+    let committed = child.wait_with_output().unwrap();
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+    let latin = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        message_of(&latin, fixture.path()),
+        "caf\u{fffd}\n\nna\u{fffd}ve\n"
+    );
+}
+
+fn message_of(oid: &str, path: &str) -> String {
+    let detail = commit_detail(path, &Comparison::commit(oid)).unwrap();
+    let TargetDetail::Commit { message, .. } = detail.target else {
+        panic!("a commit target");
+    };
+    message
 }
 
 #[test]
