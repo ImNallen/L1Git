@@ -128,7 +128,14 @@ pub(crate) fn commit_detail_within(
         Ends::Trees { base, target } => {
             let message = git::line(&git::read(
                 &root,
-                &["show", "--no-patch", "--format=%B", &target.oid, "--"],
+                &[
+                    "show",
+                    "--no-patch",
+                    "--no-renames",
+                    "--format=%B",
+                    &target.oid,
+                    "--",
+                ],
                 deadline,
             )?);
             let output = git::read(
