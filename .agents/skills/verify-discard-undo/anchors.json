@@ -186,45 +186,62 @@
       "model": "YouUndo needs E on the undo side (pushed); YouRedo needs it on the redo side (undone)"
     },
     {
-      "id": "discard-step-saves-log-after-placing (finding 1)",
-      "file": "crates/git-core/src/write/change.rs",
-      "fn": "step",
+      "id": "discard-redo-saves-log-first (finding 1)",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "redo",
       "inOrder": [
-        "Self::Discard\\(change\\) => \\{\\s*let txn = Txn::begin\\(repo, deadline\\)\\?;\\s*discard::step\\(&txn, entry, change, direction\\)\\?\\.finish\\(txn, store, step, self\\)"
+        "let pending = check_files\\(",
+        "if pending\\.is_empty\\(\\) \\{\\s*store\\.save\\(step\\.log\\(\\)\\)\\?;",
+        "place_checked\\(",
+        "if reached\\.get\\(\\) == 0 \\{\\s*store\\.save\\(step\\.log\\(\\)\\)\\?;"
       ],
-      "model": "RedoPlacesAFile before RedoSaves, and StepRefusesAFile returns before any save: RedoSavesLogFirst = FALSE",
-      "ifChanged": "finding 1 may be fixed: model the new order (RedoSavesLogFirst or a new action), set the code-* rows, update expectations"
+      "model": "YouRedo, then RedoSavesFirst, then RedoPlacesAFile: RedoSavesLogFirst = TRUE",
+      "ifChanged": "finding 1 is back unless E is on the undo side in log.json before the first file is replaced"
     },
     {
-      "id": "finish-saves-stepped-log",
-      "file": "crates/git-core/src/write/change.rs",
-      "fn": "finish",
+      "id": "discard-redo-stops",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "redo",
       "inOrder": [
-        "Self::AlreadyThere => \\{\\s*store\\.save\\(step\\.log\\(\\)\\)\\?;",
-        "Self::Staged => Ok\\(Some\\(txn\\.commit_step\\(store, step, change\\)\\?\\)\\)"
+        "reached\\.set\\(reached\\.get\\(\\) \\+ 1\\)",
+        "match reached\\.get\\(\\)\\.saturating_sub\\(1\\)",
+        "0 => store\\.save\\(&step\\.log\\(\\)\\.stepped\\(Direction::Undo\\)\\)",
+        "change\\.without\\(&pending\\[placed\\.\\.\\]\\)",
+        "store\\.write\\(entry\\.id\\(\\), \"change\\.json\""
       ],
-      "model": "UndoSaves (AlreadyThere) and RedoSaves (Staged -> commit_step)"
+      "model": "RedoStops: nothing placed puts E back on the redo side; some placed drops the unplaced paths from change.json"
     },
     {
-      "id": "commit-step-publishes-then-saves",
-      "file": "crates/git-core/src/write/txn.rs",
-      "fn": "commit_step",
+      "id": "discard-without-drops-only-unplaced",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "without",
       "inOrder": [
-        "self\\.publish\\(change\\)\\?",
-        "let _ = store\\.save\\(step\\.log\\(\\)\\)"
+        "paths\\.retain\\(\\|discarded\\| !unplaced\\.contains\\("
       ],
-      "model": "RedoSaves comes after the files are placed; a failed save is like StepRefusesAFile"
+      "model": "RedoStops: mem[Record] \\ todo"
     },
     {
       "id": "discard-step",
-      "file": "crates/git-core/src/write/discard.rs",
+      "file": "crates/git-core/src/write/change.rs",
       "fn": "step",
       "inOrder": [
-        "place_step\\(txn, &rows, entry, change, direction\\)\\?",
-        "if direction == Direction::Undo \\{\\s*return Ok\\(Restored::AlreadyThere\\);",
-        "Ok\\(Restored::Staged\\)"
+        "Self::Discard\\(change\\) =>",
+        "Direction::Undo => \\{\\s*discard::put_back\\(&txn, &index::read\\(&txn\\)\\?, entry, change\\)\\?;\\s*store\\.save\\(step\\.log\\(\\)\\)\\?;",
+        "Direction::Redo => \\{\\s*discard::redo\\(&txn, store, entry, change, &step\\)\\?;\\s*Ok\\(Some\\(txn\\.publish\\(self\\)\\?\\)\\)"
       ],
-      "model": "Undo ends in UndoSaves, Redo in RedoSaves"
+      "model": "Undo places files, then UndoSaves; Redo saves the log inside redo() and not after"
+    },
+    {
+      "id": "discard-put-back",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "put_back",
+      "inOrder": [
+        "check_files\\(",
+        "Direction::Undo",
+        "place_checked\\(",
+        "Direction::Undo"
+      ],
+      "model": "YouUndo, then UndoPlacesAFile; UndoStops returns before the log is saved"
     },
     {
       "id": "check-files-skips-and-refuses",
@@ -242,6 +259,7 @@
       "fn": "place_checked",
       "inOrder": [
         "prepare\\(&placement\\.to, files, &temporary\\)",
+        "before_placing\\(&placement\\.path\\)\\?",
         "unchanged\\(root, &placement\\.path, &placement\\.stat\\)\\?",
         "place\\(root, id, &placement\\.path, &placement\\.to, temporary\\)\\?",
         "\\(_, Direction::Redo\\) => stopped\\(error, words\\.redone\\)"
@@ -251,7 +269,7 @@
         "sync_data",
         "durable"
       ],
-      "model": "UndoPlacesAFile / RedoPlacesAFile one path at a time; StepRefusesAFile; UndoFsyncsRestored = FALSE",
+      "model": "RedoSavesFirst runs in before_placing of the first path; UndoPlacesAFile / RedoPlacesAFile one path at a time; UndoStops / RedoStops; UndoFsyncsRestored = FALSE",
       "ifChanged": "finding 2b may be fixed if restored files are fsynced before rename: set UndoFsyncsRestored TRUE in the code-* rows and update expectations"
     },
     {

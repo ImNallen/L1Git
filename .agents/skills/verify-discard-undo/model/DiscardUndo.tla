@@ -19,9 +19,10 @@ CONSTANTS
     PathList,              \* the files one Discard covers, in the order land() visits them
     PowerLoss,             \* can the machine lose power?
     MaxRequests,           \* bound on your Undo / Redo / later-write requests
-    \* How the code behaves. The current code is FALSE for all four; each TRUE
-    \* is one fix (see SKILL.md, Findings). Never set them to make a run pass.
-    RedoSavesLogFirst,     \* finding 1: a discard's Redo puts E back on the undo side before placing files
+    \* How the code behaves. RedoSavesLogFirst is TRUE in the current code and
+    \* the other three are FALSE; each TRUE is one fix (see SKILL.md, Findings).
+    \* Never set them to make a run pass.
+    RedoSavesLogFirst,     \* finding 1: discard.rs redo() puts E back on the undo side before placing files
     EntryFsyncedFirst,     \* finding 2a: store.rs record_with() fsyncs the entry before pending() names it in the log
     UndoFsyncsRestored,    \* finding 2b: files.rs place_checked() fsyncs each restored file before its rename
     StoreWritesFsync       \* finding 2c: store.rs save() / write_file() fsync the new file before the rename
@@ -31,7 +32,8 @@ Paths == {PathList[i] : i \in 1..Len(PathList)}
 (* --- Files the model tracks ------------------------------------------- *)
 \* Wt(p):   the worktree file p.     "work" = your uncommitted edit, "head" = HEAD's version
 \* Copy(p): entries/<E>/files/<i>.before (store.rs entry_dir)   "work" | "none"
-\* Record:  entries/<E>/applied.json + change.json               "ok"   | "none"
+\* Record:  entries/<E>/applied.json + change.json: the set of paths change.json
+\*          lists. {} when either file is missing or unreadable.
 \* LogF:    log.json, as it concerns E:
 \*            "none"    E is not in the log
 \*            "pending" log.pending = E           (store.rs Store::pending)
@@ -43,6 +45,7 @@ Wt(p)   == <<"wt", p>>
 Copy(p) == <<"copy", p>>
 Record  == <<"record", "E">>
 LogF    == <<"log", "E">>
+Gone(o) == IF o = Record THEN {} ELSE "none"
 Objs      == {Wt(p) : p \in Paths} \cup {Copy(p) : p \in Paths} \cup {Record, LogF}
 StoreObjs == {Copy(p) : p \in Paths} \cup {Record, LogF}
 
@@ -98,11 +101,12 @@ Fsync(S) ==
                  IN IF o \in S THEN [d EXCEPT !.synced = TRUE] ELSE d]
     /\ journal' = <<>>
 
-Visible(d) == IF d.synced \/ d.val = "none" THEN d.val ELSE "empty"
+Visible(o, d) == IF d.synced \/ d.val = Gone(o) THEN d.val
+                 ELSE IF o = Record THEN {} ELSE "empty"
 
 (* --- Start: your edits are on disk, nothing recorded ---------------------- *)
 Init ==
-    /\ mem = [o \in Objs |-> IF o \in {Wt(p) : p \in Paths} THEN "work" ELSE "none"]
+    /\ mem = [o \in Objs |-> IF o \in {Wt(p) : p \in Paths} THEN "work" ELSE Gone(o)]
     /\ disk = [o \in Objs |-> [val |-> mem[o], synced |-> TRUE]]
     /\ journal = <<>>
     /\ pc = "idle"
@@ -136,7 +140,7 @@ DiscardCopiesAFile ==
 \* store.rs record_with(): self.write(id, "applied.json") ; self.write(id, "change.json")
 DiscardWritesRecord ==
     /\ pc = "d_record"
-    /\ Write(Record, "ok", StoreWritesFsync)
+    /\ Write(Record, Paths, StoreWritesFsync)
     /\ pc' = IF EntryFsyncedFirst THEN "d_durable" ELSE "d_pending"
     /\ UNCHANGED <<disk, todo, placed, discarded, requests, losses>>
 
@@ -182,9 +186,9 @@ DiscardConfirms ==
 DiscardRefusesAFile ==
     /\ pc = "d_place"
     /\ IF placed = {}
-       THEN WriteAll(<<Op(LogF, "none", StoreWritesFsync), Op(Record, "none", FALSE)>>
+       THEN WriteAll(<<Op(LogF, "none", StoreWritesFsync), Op(Record, {}, FALSE)>>
                      \o [i \in 1..Len(PathList) |-> Op(Copy(PathList[i]), "none", FALSE)])
-       ELSE Write(LogF, "pushed", StoreWritesFsync)
+       ELSE WriteAll(<<Op(Record, placed, StoreWritesFsync), Op(LogF, "pushed", StoreWritesFsync)>>)
     /\ pc' = "idle" /\ todo' = {} /\ placed' = {}
     /\ UNCHANGED <<disk, discarded, requests, losses>>
 
@@ -194,25 +198,26 @@ DiscardRefusesAFile ==
 \* With change.json missing or unreadable it answers history_changed instead.
 L1GitSettlesPending ==
     /\ pc = "idle"
-    /\ mem[LogF] = "pending" /\ mem[Record] = "ok"
-    /\ WriteAll(<<Op(Record, "ok", StoreWritesFsync), Op(LogF, "pushed", StoreWritesFsync)>>)
+    /\ mem[LogF] = "pending" /\ mem[Record] # {}
+    /\ WriteAll(<<Op(Record, mem[Record], StoreWritesFsync), Op(LogF, "pushed", StoreWritesFsync)>>)
     /\ UNCHANGED <<disk, pc, todo, placed, discarded, requests, losses>>
 
 (* --- Undo and Redo: mod.rs Coordinator::step -> change.rs Change::step ->  *)
-(*     discard.rs step() -> place_step() -> files.rs check_files(),           *)
+(*     discard.rs put_back() / redo() -> files.rs check_files(),                *)
 (*     place_checked(), prepare(), place()                                    *)
 HoldsBefore(p) == mem[Wt(p)] = "work" /\ mem[Copy(p)] = "work"   \* files.rs holds(before): same bytes as the copy
 HoldsAfter(p)  == mem[Wt(p)] = "head"                             \* files.rs holds(after)
 
 \* Log::position(E, Undo) is Next only while E is on the undo side.
 \* check_files() skips a path already at its target and refuses the whole
-\* step if any path holds neither side; prepare() needs each copy.
+\* step if any path holds neither side; prepare() needs each copy. Only the
+\* paths change.json lists take part, and Coordinator::step reads it first.
 YouUndo ==
     /\ pc = "idle" /\ requests < MaxRequests
-    /\ mem[LogF] = "pushed"
-    /\ \A p \in Paths : HoldsBefore(p) \/ HoldsAfter(p)
-    /\ \A p \in Paths : ~HoldsBefore(p) => mem[Copy(p)] = "work"
-    /\ LET need == {p \in Paths : ~HoldsBefore(p)}
+    /\ mem[LogF] = "pushed" /\ mem[Record] # {}
+    /\ \A p \in mem[Record] : HoldsBefore(p) \/ HoldsAfter(p)
+    /\ \A p \in mem[Record] : ~HoldsBefore(p) => mem[Copy(p)] = "work"
+    /\ LET need == {p \in mem[Record] : ~HoldsBefore(p)}
        IN /\ todo' = need
           /\ pc' = IF need = {} THEN "u_save" ELSE "u_place"
     /\ placed' = {}
@@ -227,7 +232,7 @@ UndoPlacesAFile ==
          /\ Loop("u_save", todo \ {p}, placed \cup {p})
     /\ UNCHANGED <<disk, discarded, requests, losses>>
 
-\* change.rs Restored::AlreadyThere.finish(): store.save(step.log())
+\* change.rs Change::step (Discard arm, Undo): store.save(step.log())
 UndoSaves ==
     /\ pc = "u_save"
     /\ Write(LogF, "undone", StoreWritesFsync)
@@ -237,9 +242,9 @@ UndoSaves ==
 \* Log::position(E, Redo) is Next only while E is on the redo side.
 YouRedo ==
     /\ pc = "idle" /\ requests < MaxRequests
-    /\ mem[LogF] = "undone"
-    /\ \A p \in Paths : HoldsBefore(p) \/ HoldsAfter(p)
-    /\ LET need == {p \in Paths : ~HoldsAfter(p)}
+    /\ mem[LogF] = "undone" /\ mem[Record] # {}
+    /\ \A p \in mem[Record] : HoldsBefore(p) \/ HoldsAfter(p)
+    /\ LET need == {p \in mem[Record] : ~HoldsAfter(p)}
        IN /\ todo' = need
           /\ pc' = IF RedoSavesLogFirst THEN "r_first"
                    ELSE IF need = {} THEN "r_save" ELSE "r_place"
@@ -247,7 +252,8 @@ YouRedo ==
     /\ requests' = requests + 1
     /\ UNCHANGED <<mem, disk, journal, discarded, losses>>
 
-\* Fix 1: E goes back on the undo side before any file is replaced.
+\* discard.rs redo(): store.save(step.log()) puts E back on the undo side just
+\* before the first file is replaced. If it fails, the Redo stops (L1GitIsKilled).
 RedoSavesFirst ==
     /\ pc = "r_first"
     /\ Write(LogF, "pushed", StoreWritesFsync)
@@ -262,7 +268,7 @@ RedoPlacesAFile ==
          /\ Loop(IF RedoSavesLogFirst THEN "idle" ELSE "r_save", todo \ {p}, placed \cup {p})
     /\ UNCHANGED <<disk, discarded, requests, losses>>
 
-\* change.rs Restored::Staged.finish() -> txn.rs commit_step(): publish() ; store.save(step.log())
+\* Before the fix for finding 1: the log was saved only after every file was placed.
 RedoSaves ==
     /\ pc = "r_save"
     /\ Write(LogF, "pushed", StoreWritesFsync)
@@ -271,11 +277,23 @@ RedoSaves ==
 
 \* place_checked(): a path changed since check_files() read it (unchanged()
 \* fails, e.g. your editor saved it) or place() fails. The error carries
-\* words.undone / words.redone and the step returns before saving the log.
-StepRefusesAFile ==
-    /\ pc \in {"u_place", "r_place"}
+\* words.undone / words.redone. Undo returns before saving the log.
+UndoStops ==
+    /\ pc = "u_place"
     /\ pc' = "idle" /\ todo' = {} /\ placed' = {}
     /\ UNCHANGED <<mem, disk, journal, discarded, requests, losses>>
+
+\* discard.rs redo(), inspect_err. With nothing placed, E goes back to the redo
+\* side. With some placed, change.json drops the paths Redo did not place, so
+\* Undo does not need them to match. If either write fails, E stays as
+\* RedoSavesFirst left it, as after L1GitIsKilled.
+RedoStops ==
+    /\ pc = "r_place"
+    /\ IF ~RedoSavesLogFirst THEN UNCHANGED <<mem, journal>>
+       ELSE IF placed = {} THEN Write(LogF, "undone", StoreWritesFsync)
+       ELSE Write(Record, mem[Record] \ todo, StoreWritesFsync)
+    /\ pc' = "idle" /\ todo' = {} /\ placed' = {}
+    /\ UNCHANGED <<disk, discarded, requests, losses>>
 
 (* --- A later write while E is on the redo side ----------------------------- *)
 \* Any write you make next (stage, commit, checkout, ...). On confirm,
@@ -284,7 +302,7 @@ StepRefusesAFile ==
 YouWriteSomethingElse ==
     /\ pc = "idle" /\ requests < MaxRequests
     /\ mem[LogF] = "undone"
-    /\ WriteAll(<<Op(LogF, "dropped", StoreWritesFsync), Op(Record, "none", FALSE)>>
+    /\ WriteAll(<<Op(LogF, "dropped", StoreWritesFsync), Op(Record, {}, FALSE)>>
                 \o [i \in 1..Len(PathList) |-> Op(Copy(PathList[i]), "none", FALSE)])
     /\ requests' = requests + 1
     /\ UNCHANGED <<disk, pc, todo, placed, discarded, losses>>
@@ -317,8 +335,8 @@ PowerGoesOut ==
     /\ PowerLoss /\ losses = 0
     /\ \E k \in 0..Len(journal) :
          LET d == Apply(disk, SubSeq(journal, 1, k), {})
-         IN /\ mem' = [o \in Objs |-> Visible(d[o])]
-            /\ disk' = [o \in Objs |-> [val |-> Visible(d[o]), synced |-> TRUE]]
+         IN /\ mem' = [o \in Objs |-> Visible(o, d[o])]
+            /\ disk' = [o \in Objs |-> [val |-> Visible(o, d[o]), synced |-> TRUE]]
     /\ journal' = <<>>
     /\ pc' = "idle" /\ todo' = {} /\ placed' = {}
     /\ losses' = 1
@@ -330,7 +348,7 @@ Next ==
     \/ L1GitSettlesPending
     \/ YouUndo \/ UndoPlacesAFile \/ UndoSaves
     \/ YouRedo \/ RedoSavesFirst \/ RedoPlacesAFile \/ RedoSaves
-    \/ StepRefusesAFile
+    \/ UndoStops \/ RedoStops
     \/ YouWriteSomethingElse
     \/ L1GitIsKilled \/ OsWritesBack \/ OsWritesBackData \/ PowerGoesOut
 
@@ -338,10 +356,10 @@ Spec == Init /\ [][Next]_vars
 
 (* --- The property -------------------------------------------------------------- *)
 \* Your discarded work is never gone: for each path, the worktree still holds
-\* your edit, or an undo entry L1 Git can read holds a copy of it.
+\* your edit, or an undo entry L1 Git can read lists it and holds a copy of it.
 UndoCanBringBack(p) ==
     /\ mem[Copy(p)] = "work"
-    /\ mem[Record] = "ok"
+    /\ p \in mem[Record]
     /\ mem[LogF] \in {"pending", "pushed", "undone"}
 
 WorkIsNeverLost == \A p \in Paths : mem[Wt(p)] = "work" \/ UndoCanBringBack(p)

@@ -21,12 +21,10 @@ JRE_URL=https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.
 JRE_SHA256=848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260
 
 # name | PowerLoss | RedoSavesLogFirst | EntryFsyncedFirst | UndoFsyncsRestored | StoreWritesFsync | expected | what it shows
-# The code-* rows describe today's code (every fix FALSE); the rest switch fixes on.
+# The code-* rows describe today's code (fix 1 on, the fsync fixes off); the rest switch fixes on.
 CONFIGS=(
-  "code-crash|FALSE|FALSE|FALSE|FALSE|FALSE|violated|today's code, kills and errors only: finding 1"
-  "code-power|TRUE|FALSE|FALSE|FALSE|FALSE|violated|today's code with power cuts: finding 2"
-  "fix1-crash|FALSE|TRUE|FALSE|FALSE|FALSE|holds|fix 1 is enough while the power stays on"
-  "fix1-power|TRUE|TRUE|FALSE|FALSE|FALSE|violated|fix 1 alone does not survive power cuts"
+  "code-crash|FALSE|TRUE|FALSE|FALSE|FALSE|holds|today's code, kills and errors only: the promise holds while the power stays on"
+  "code-power|TRUE|TRUE|FALSE|FALSE|FALSE|violated|today's code with power cuts: finding 2"
   "fixes-but-2a|TRUE|TRUE|FALSE|TRUE|TRUE|violated|fix 2a (the entry is fsynced before the log names it) is needed"
   "fixes-but-2b|TRUE|TRUE|TRUE|FALSE|TRUE|violated|fix 2b (undo fsyncs restored files) is needed"
   "fixes-but-2c|TRUE|TRUE|TRUE|TRUE|FALSE|violated|fix 2c (store files fsynced before rename) is needed"

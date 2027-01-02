@@ -2,8 +2,8 @@
 // `mod tests` in crates/git-core/src/write/discard.rs (it uses that module's
 // Repo fixture and `editing` hook), run
 //   cargo test -p l1-git-core --lib finding1_stopped_redo -- --nocapture
-// and remove it again. It fails ("the discarded edit to a is gone") while
-// finding 1 is open and passes once a stopped Redo keeps the edit recoverable.
+// and remove it again. It failed ("the discarded edit to a is gone") until
+// redo() saved the log before it replaced any file. It passes now.
 #[test]
 #[cfg(unix)]
 fn finding1_stopped_redo_then_another_write_keeps_the_edit() {
