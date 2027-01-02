@@ -20,15 +20,19 @@ TLC_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 JRE_URL=https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz
 JRE_SHA256=848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260
 
-# name | PowerLoss | RedoSavesLogFirst | EntryFsyncedFirst | UndoFsyncsRestored | StoreWritesFsync | expected | what it shows
-# The code-* rows describe today's code (fix 1 on, the fsync fixes off); the rest switch fixes on.
+# name | PowerLoss | TwoDisks | RedoSavesLogFirst | EntryFsyncedFirst | UndoFsyncsRestored | StoreWritesFsync | FoldersFsynced | HeadFsynced | properties | expected | what it shows
+# The code-* rows describe today's code (every fix on); each fixes-but-* row switches one fix off
+# and checks the property that the fix is there for.
+BOTH="WorkIsNeverLost UndoIsNeverBlocked"
 CONFIGS=(
-  "code-crash|FALSE|TRUE|FALSE|FALSE|FALSE|holds|today's code, kills and errors only: the promise holds while the power stays on"
-  "code-power|TRUE|TRUE|FALSE|FALSE|FALSE|violated|today's code with power cuts: finding 2"
-  "fixes-but-2a|TRUE|TRUE|FALSE|TRUE|TRUE|violated|fix 2a (the entry is fsynced before the log names it) is needed"
-  "fixes-but-2b|TRUE|TRUE|TRUE|FALSE|TRUE|violated|fix 2b (undo fsyncs restored files) is needed"
-  "fixes-but-2c|TRUE|TRUE|TRUE|TRUE|FALSE|violated|fix 2c (store files fsynced before rename) is needed"
-  "all-fixes|TRUE|TRUE|TRUE|TRUE|TRUE|holds|with every fix the promise holds, power cuts included"
+  "code-crash|FALSE|FALSE|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE|$BOTH|holds|today's code, kills and errors only"
+  "code-power|TRUE|FALSE|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE|$BOTH|holds|today's code with power cuts"
+  "code-power-two-disks|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE|$BOTH|holds|today's code with power cuts, worktree and undo store on two disks"
+  "fixes-but-2a|TRUE|FALSE|TRUE|FALSE|TRUE|TRUE|TRUE|TRUE|WorkIsNeverLost|violated|fix 2a (the copies are fsynced before the log names them) is needed"
+  "fixes-but-2b|TRUE|FALSE|TRUE|TRUE|FALSE|TRUE|TRUE|TRUE|WorkIsNeverLost|violated|fix 2b (undo fsyncs restored files) is needed"
+  "fixes-but-2c|TRUE|FALSE|TRUE|TRUE|TRUE|FALSE|TRUE|TRUE|WorkIsNeverLost|violated|fix 2c (store files fsynced before rename) is needed"
+  "fixes-but-2d|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE|FALSE|TRUE|WorkIsNeverLost|violated|fix 2d (folders fsynced before the other disk loses the work) is needed"
+  "fixes-but-2e|TRUE|FALSE|TRUE|TRUE|TRUE|TRUE|TRUE|FALSE|UndoIsNeverBlocked|violated|fix 2e (HEAD's version fsynced before rename) is needed"
 )
 
 say() { printf '%s\n' "$*"; }
@@ -76,7 +80,7 @@ anchors() {
 
 run_config() {
   local line="$1" java="$2" jar="$3"
-  IFS='|' read -r name power f1 f2a f2b f2c expected about <<<"$line"
+  IFS='|' read -r name power disks f1 f2a f2b f2c f2d f2e properties expected about <<<"$line"
   local dir="$OUT/$name"
   rm -rf "$dir" && mkdir -p "$dir"
   cp "$SKILL/model/DiscardUndo.tla" "$SKILL/model/MC.tla" "$dir/"
@@ -86,11 +90,14 @@ CONSTANTS
     PathList <- TwoPaths
     MaxRequests = 3
     PowerLoss = $power
+    TwoDisks = $disks
     RedoSavesLogFirst = $f1
     EntryFsyncedFirst = $f2a
     UndoFsyncsRestored = $f2b
     StoreWritesFsync = $f2c
-INVARIANT WorkIsNeverLost
+    FoldersFsynced = $f2d
+    HeadFsynced = $f2e
+INVARIANTS $properties
 CHECK_DEADLOCK FALSE
 EOF
   local result
@@ -98,7 +105,7 @@ EOF
     -metadir "$dir/states" -config MC.cfg MC.tla >"$dir/tlc.out" 2>&1) || true
   if grep -q "Model checking completed. No error has been found" "$dir/tlc.out"; then
     result=holds
-  elif grep -q "Invariant WorkIsNeverLost is violated" "$dir/tlc.out"; then
+  elif grep -qE "Invariant (WorkIsNeverLost|UndoIsNeverBlocked) is violated" "$dir/tlc.out"; then
     result=violated
   else
     result=error

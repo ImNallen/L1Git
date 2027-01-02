@@ -15,16 +15,30 @@
       "ifChanged": "reorder the discard steps in the model to match, then rerun"
     },
     {
-      "id": "discard-does-not-fsync (finding 2a)",
+      "id": "discard-syncs-before-it-places (findings 2a, 2d, 2e)",
       "file": "crates/git-core/src/write/discard.rs",
       "fn": "land",
-      "absent": [
-        "\\.durable\\(\\)",
-        "sync_all",
-        "sync_data"
+      "inOrder": [
+        "store\\.record_with\\(",
+        "format!\\(\"\\{at\\}\\.after\"\\)",
+        "sync_copies\\(&files\\)",
+        "if matches!\\(discarded\\.after, Content::File \\{ \\.\\. \\}\\) \\{\\s*flush::file\\(&checkout\\.join\\(&discarded\\.path\\)\\)",
+        "flush::order\\(&txn\\.repo\\(\\)\\.git_dir\\)",
+        "store\\.keep_names\\(&store\\.entry\\(applied\\.id\\)\\)\\?;",
+        "unchanged\\(root, &discarded\\.path"
       ],
-      "model": "nothing in land() fsyncs the copies before files are replaced (see record-with-does-not-fsync)",
-      "ifChanged": "a sync here runs after pending(), so a kill before it still leaves unsynced copies that a later Redo relies on: model the sync where it really is (it is not EntryFsyncedFirst), then update the code-* rows"
+      "model": "DiscardFsyncsCopies before DiscardWritesRecord; DiscardFsyncsFolders before DiscardPlacesAFile: EntryFsyncedFirst = FoldersFsynced = TRUE. DiscardPlacesAFile writes data = HeadFsynced = TRUE",
+      "ifChanged": "a discard can lose work to a power cut again: model where the sync is now and rerun"
+    },
+    {
+      "id": "sync-copies-syncs-every-copy (finding 2a)",
+      "file": "crates/git-core/src/write/discard.rs",
+      "fn": "sync_copies",
+      "inOrder": [
+        "for copy in fs::read_dir\\(files\\)\\?",
+        "flush::file\\(&copy\\?\\.path\\(\\)\\)\\?"
+      ],
+      "model": "DiscardFsyncsCopies covers Copy(p) for every path"
     },
     {
       "id": "discard-refusal-paths",
@@ -51,18 +65,6 @@
       "model": "DiscardCopiesAFile, then DiscardWritesRecord, then DiscardSavesPending"
     },
     {
-      "id": "record-with-does-not-fsync (finding 2a)",
-      "file": "crates/git-core/src/write/store.rs",
-      "fn": "record_with",
-      "absent": [
-        "durable",
-        "sync_all",
-        "sync_data"
-      ],
-      "model": "EntryFsyncedFirst = FALSE in the code-* rows of bin/check",
-      "ifChanged": "finding 2a may be fixed: check the sync covers copies, applied.json, change.json, log.json and the store folder before pending(), set EntryFsyncedFirst TRUE in the code-* rows, update expectations"
-    },
-    {
       "id": "pending-saves-log",
       "file": "crates/git-core/src/write/store.rs",
       "fn": "pending",
@@ -73,34 +75,66 @@
       "model": "DiscardSavesPending writes log.json (LogF = pending)"
     },
     {
-      "id": "store-writes-do-not-fsync (finding 2c)",
+      "id": "log-goes-through-replace-json (finding 2c)",
       "file": "crates/git-core/src/write/store.rs",
       "fn": "save",
       "inOrder": [
-        "fs::write\\(&temporary, bytes\\)",
-        "fs::rename\\(&temporary, self\\.dir\\.join\\(\"log\\.json\"\\)\\)"
+        "replace_json\\(&self\\.dir\\.join\\(\"log\\.json\"\\), log\\)"
       ],
-      "absent": [
-        "sync_all",
-        "sync_data"
-      ],
-      "model": "every LogF write has data = StoreWritesFsync = FALSE",
-      "ifChanged": "finding 2c may be fixed for log.json; check write_file too, then set StoreWritesFsync TRUE in the code-* rows"
+      "model": "every LogF write has data = StoreWritesFsync = TRUE"
     },
     {
-      "id": "entry-writes-do-not-fsync (finding 2c)",
+      "id": "keep-names-syncs-folders (finding 2d)",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "keep_names",
+      "inOrder": [
+        "entry\\.files\\(\\)",
+        "files\\.ancestors\\(\\)\\.take\\(5\\)",
+        "flush::folders\\("
+      ],
+      "model": "FsyncFoldersOfStore: files, entries/<E>, entries, the store folder (log.json) and the undo folder"
+    },
+    {
+      "id": "entry-files-go-through-replace-json (finding 2c)",
       "file": "crates/git-core/src/write/store.rs",
       "fn": "write_file",
       "inOrder": [
-        "fs::write\\(&temporary, bytes\\)",
+        "replace_json\\(&self\\.entry_dir\\(id\\)\\.join\\(name\\), value\\)"
+      ],
+      "model": "every Record write has data = StoreWritesFsync = TRUE"
+    },
+    {
+      "id": "replace-json-syncs-before-rename (finding 2c)",
+      "file": "crates/git-core/src/write/store.rs",
+      "fn": "replace_json",
+      "inOrder": [
+        "fs::write\\(",
+        "flush::file\\(&temporary\\)\\?;",
+        "flush::order\\(&temporary\\)\\?;",
         "fs::rename\\(&temporary, file\\)"
       ],
-      "absent": [
-        "sync_all",
-        "sync_data"
+      "model": "StoreWritesFsync = TRUE. On macOS its order() also keeps the copies that sync_copies() handed over ahead of the record",
+      "ifChanged": "a power cut can leave log.json or change.json empty again"
+    },
+    {
+      "id": "order-is-a-barrier",
+      "file": "crates/git-core/src/write/flush.rs",
+      "fn": "order",
+      "inOrder": [
+        "libc::F_BARRIERFSYNC"
       ],
-      "model": "every Record write has data = StoreWritesFsync = FALSE",
-      "ifChanged": "finding 2c may be fixed for entry files; check save too, then set StoreWritesFsync TRUE in the code-* rows"
+      "model": "data = TRUE: the data is on disk before the rename that follows"
+    },
+    {
+      "id": "folders-waits-for-the-disk",
+      "file": "crates/git-core/src/write/flush.rs",
+      "fn": "folders",
+      "inOrder": [
+        "supported\\(hand_over\\(&folder\\)\\)\\?,",
+        "error\\.kind\\(\\) == io::ErrorKind::PermissionDenied => \\{\\}",
+        "libc::F_FULLFSYNC"
+      ],
+      "model": "FsyncFoldersOfStore and FsyncFoldersOfWorktree finish before the next step, which can be on another disk"
     },
     {
       "id": "settle-pending",
@@ -186,17 +220,18 @@
       "model": "YouUndo needs E on the undo side (pushed); YouRedo needs it on the redo side (undone)"
     },
     {
-      "id": "discard-redo-saves-log-first (finding 1)",
+      "id": "discard-redo-saves-log-first (findings 1, 2d)",
       "file": "crates/git-core/src/write/discard.rs",
       "fn": "redo",
       "inOrder": [
         "let pending = check_files\\(",
         "if pending\\.is_empty\\(\\) \\{\\s*store\\.save\\(step\\.log\\(\\)\\)\\?;",
         "place_checked\\(",
-        "if reached\\.get\\(\\) == 0 \\{\\s*store\\.save\\(step\\.log\\(\\)\\)\\?;"
+        "if reached\\.get\\(\\) == 0 \\{\\s*store\\.save\\(step\\.log\\(\\)\\)\\?;",
+        "store\\.keep_names\\(entry\\)\\?;"
       ],
-      "model": "YouRedo, then RedoSavesFirst, then RedoPlacesAFile: RedoSavesLogFirst = TRUE",
-      "ifChanged": "finding 1 is back unless E is on the undo side in log.json before the first file is replaced"
+      "model": "YouRedo, RedoSavesFirst, RedoFsyncsFolders, then RedoPlacesAFile: RedoSavesLogFirst = FoldersFsynced = TRUE",
+      "ifChanged": "findings 1 and 2d are back unless E is on the undo side in log.json, and log.json is on disk, before the first file is replaced"
     },
     {
       "id": "discard-redo-stops",
@@ -232,16 +267,19 @@
       "model": "Undo places files, then UndoSaves; Redo saves the log inside redo() and not after"
     },
     {
-      "id": "discard-put-back",
+      "id": "discard-put-back (finding 2d)",
       "file": "crates/git-core/src/write/discard.rs",
       "fn": "put_back",
       "inOrder": [
         "check_files\\(",
         "Direction::Undo",
         "place_checked\\(",
-        "Direction::Undo"
+        "Direction::Undo",
+        "discarded\\.before != Content::Absent",
+        "ancestors\\(\\)\\.skip\\(1\\)",
+        "flush::folders\\(&folders\\)"
       ],
-      "model": "YouUndo, then UndoPlacesAFile; UndoStops returns before the log is saved"
+      "model": "YouUndo, UndoPlacesAFile, UndoFsyncsFolders for every restored path, placed or not; UndoStops returns before the log is saved"
     },
     {
       "id": "check-files-skips-and-refuses",
@@ -254,36 +292,41 @@
       "model": "YouUndo / YouRedo: HoldsBefore and HoldsAfter decide which paths are placed; a path holding neither refuses the step"
     },
     {
-      "id": "place-checked-order (finding 2b)",
+      "id": "place-checked-order (findings 2b, 2e)",
       "file": "crates/git-core/src/write/files.rs",
       "fn": "place_checked",
       "inOrder": [
         "prepare\\(&placement\\.to, files, &temporary\\)",
+        "if matches!\\(placement\\.to, Content::File \\{ \\.\\. \\}\\) \\{\\s*flush::file\\(&temporary\\)",
+        "flush::order\\(scratch\\.path\\(\\)\\)",
         "before_placing\\(&placement\\.path\\)\\?",
         "unchanged\\(root, &placement\\.path, &placement\\.stat\\)\\?",
         "place\\(root, id, &placement\\.path, &placement\\.to, temporary\\)\\?",
         "\\(_, Direction::Redo\\) => stopped\\(error, words\\.redone\\)"
       ],
-      "absent": [
-        "sync_all",
-        "sync_data",
-        "durable"
-      ],
-      "model": "RedoSavesFirst runs in before_placing of the first path; UndoPlacesAFile / RedoPlacesAFile one path at a time; UndoStops / RedoStops; UndoFsyncsRestored = FALSE",
-      "ifChanged": "finding 2b may be fixed if restored files are fsynced before rename: set UndoFsyncsRestored TRUE in the code-* rows and update expectations"
+      "model": "RedoSavesFirst runs in before_placing of the first path; UndoPlacesAFile / RedoPlacesAFile one path at a time; UndoStops / RedoStops; UndoFsyncsRestored = HeadFsynced = TRUE",
+      "ifChanged": "finding 2b or 2e is back unless every prepared file is synced before the first rename"
     },
     {
-      "id": "prepare-copies-without-fsync",
+      "id": "prepare-copies",
       "file": "crates/git-core/src/write/files.rs",
       "fn": "prepare",
       "inOrder": [
         "fs::copy\\(files\\.join\\(copy\\), temporary\\)"
       ],
-      "absent": [
-        "sync_all",
-        "sync_data"
+      "model": "place_checked() syncs what prepare() copied"
+    },
+    {
+      "id": "rename-across-disks-syncs-first (findings 2b, 2e)",
+      "file": "crates/git-core/src/write/files.rs",
+      "fn": "rename_across",
+      "inOrder": [
+        "fs::copy\\(prepared, beside\\)",
+        "flush::file\\(beside\\)",
+        "flush::order\\(beside\\)",
+        "fs::rename\\(beside, file\\)"
       ],
-      "model": "UndoPlacesAFile writes the restored file with data not on disk (UndoFsyncsRestored = FALSE)"
+      "model": "every placed file has data = TRUE when the Git folder and the worktree are on two disks"
     },
     {
       "id": "place-renames",
@@ -300,7 +343,7 @@
       "model": "DiscardPlacesAFile / UndoPlacesAFile / RedoPlacesAFile are one rename (one metadata change)"
     },
     {
-      "id": "capture-copies-without-fsync",
+      "id": "capture-copies",
       "file": "crates/git-core/src/write/files.rs",
       "fn": "copy_private",
       "inOrder": [
@@ -311,7 +354,7 @@
         "sync_all",
         "sync_data"
       ],
-      "model": "DiscardCopiesAFile writes Copy(p) with its data not on disk"
+      "model": "DiscardCopiesAFile writes Copy(p) with its data not on disk; DiscardFsyncsCopies follows"
     }
   ]
 }
