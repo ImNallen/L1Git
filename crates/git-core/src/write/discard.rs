@@ -547,7 +547,7 @@ pub(super) fn remove_copies_beside(applied: &Applied, change: &DiscardChange) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Coordinator, Limits, StaleReason, git::LocalWrite, worktree_status};
+    use crate::{Coordinator, EntryId, Limits, StaleReason, git::LocalWrite, worktree_status};
     use std::{fs, path::PathBuf, process::Command};
 
     struct Repo {
@@ -589,7 +589,9 @@ mod tests {
         }
 
         fn put(&self, path: &str, contents: &str) {
-            fs::write(self.root.join(path), contents).unwrap();
+            let file = self.root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, contents).unwrap();
         }
 
         fn read(&self, path: &str) -> String {
@@ -633,6 +635,64 @@ mod tests {
                 .collect();
             assert_eq!(entries.len(), paths.len(), "{paths:?}");
             (Operation::Discard { entries }, Expect { head: status.head })
+        }
+
+        fn discarded_then_undone(&self, paths: &[&str]) -> Applied {
+            let (operation, expect) = self.request(paths);
+            let applied = self
+                .coordinator
+                .write(self.path(), &operation, &expect)
+                .unwrap();
+            self.coordinator.undo(self.path(), applied.id).unwrap();
+            applied
+        }
+
+        fn restarted_after_redo_stopped_at(self, path: &str, stop: Stop, id: EntryId) -> Self {
+            let (turn, file) = (path.to_owned(), self.root.join(path));
+            #[cfg(unix)]
+            let folder = [file.parent().unwrap().to_owned()];
+            let redone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hooked(
+                    move |path| {
+                        if path == turn {
+                            match stop {
+                                Stop::EditorSaves => fs::write(&file, "editor\n").unwrap(),
+                                Stop::Killed => panic!("L1 Git is killed here"),
+                                #[cfg(unix)]
+                                Stop::RenameFails => {
+                                    lock_entries(&[file.parent().unwrap().to_owned()], 0o500);
+                                }
+                            }
+                        }
+                    },
+                    || self.coordinator.redo(self.path(), id),
+                )
+            }));
+            BEFORE_PLACING.set(None);
+            #[cfg(unix)]
+            lock_entries(&folder, 0o700);
+            assert!(!matches!(redone, Ok(Ok(_))), "{stop:?}");
+            let undo = self._directory.path().join("undo");
+            Self {
+                coordinator: Coordinator::new(Limits::default(), undo),
+                ..self
+            }
+        }
+
+        fn stage_another_file(&self) {
+            self.put("another", "new\n");
+            let (Operation::Discard { entries }, expect) = self.request(&["another"]) else {
+                unreachable!()
+            };
+            self.coordinator
+                .write(self.path(), &Operation::StageFiles { entries }, &expect)
+                .unwrap();
+        }
+
+        fn undo_next(&self) {
+            let next = self.coordinator.undo_history(self.path()).unwrap().undo;
+            let next = next.expect("the history offers an Undo");
+            self.coordinator.undo(self.path(), next.id).unwrap();
         }
     }
 
@@ -754,6 +814,75 @@ mod tests {
                 .expect_err("b holds neither state");
             assert!(again.message.starts_with("b changed"), "{}", again.message);
             assert_eq!(repo.read("b"), "editor\n", "{editor:?}");
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Stop {
+        EditorSaves,
+        Killed,
+        #[cfg(unix)]
+        RenameFails,
+    }
+
+    #[test]
+    fn undo_brings_back_what_a_stopped_redo_discarded_even_after_another_write() {
+        for stop in [
+            Stop::EditorSaves,
+            Stop::Killed,
+            #[cfg(unix)]
+            Stop::RenameFails,
+        ] {
+            let repo = Repo::new(&[("a", "one\n"), ("folder/b", "one\n")]);
+            repo.put("a", "work a\n");
+            repo.put("folder/b", "work b\n");
+            let applied = repo.discarded_then_undone(&["a", "folder/b"]);
+
+            let repo = repo.restarted_after_redo_stopped_at("folder/b", stop, applied.id);
+            assert_eq!(repo.read("a"), "one\n", "{stop:?}");
+
+            repo.stage_another_file();
+            repo.undo_next();
+            repo.undo_next();
+            assert_eq!(repo.read("a"), "work a\n", "{stop:?}");
+            let b = match stop {
+                Stop::EditorSaves => "editor\n",
+                Stop::Killed => "work b\n",
+                #[cfg(unix)]
+                Stop::RenameFails => "work b\n",
+            };
+            assert_eq!(repo.read("folder/b"), b, "{stop:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_redo_that_cannot_save_the_undo_history_replaces_nothing() {
+        let repo = Repo::new(&[("a", "one\n")]);
+        repo.put("a", "work a\n");
+        let applied = repo.discarded_then_undone(&["a"]);
+        let store = entries(&repo.undo())[0]
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .to_owned();
+        lock_entries(std::slice::from_ref(&store), 0o500);
+        let redone = repo.coordinator.redo(repo.path(), applied.id);
+        lock_entries(&[store], 0o700);
+        redone.expect_err("the undo history cannot be saved");
+        assert_eq!(repo.read("a"), "work a\n");
+    }
+
+    #[test]
+    fn a_redo_that_stops_before_it_replaces_a_file_can_be_tried_again() {
+        for stop in [Stop::EditorSaves, Stop::Killed] {
+            let repo = Repo::new(&[("a", "one\n")]);
+            repo.put("a", "work a\n");
+            let applied = repo.discarded_then_undone(&["a"]);
+            let repo = repo.restarted_after_redo_stopped_at("a", stop, applied.id);
+            repo.put("a", "work a\n");
+            repo.coordinator.redo(repo.path(), applied.id).unwrap();
+            assert_eq!(repo.read("a"), "one\n", "{stop:?}");
         }
     }
 
