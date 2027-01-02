@@ -98,7 +98,7 @@ impl FileChange {
 }
 
 pub(super) struct Placement {
-    path: String,
+    pub(super) path: String,
     to: Content,
     stat: Option<Stat>,
 }

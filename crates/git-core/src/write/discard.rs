@@ -1,13 +1,13 @@
 pub(super) use super::files::Stat;
 use super::files::{
-    Content, DISCARD, DISCARD_WORDS, FileChange, Scratch, capture, changed, check_files, failed,
-    guard, holds, place, place_checked, remove_copy_beside, set_permissions, stopped, unchanged,
-    unsupported,
+    Content, DISCARD, DISCARD_WORDS, FileChange, Placement, Scratch, capture, changed, check_files,
+    failed, guard, holds, place, place_checked, remove_copy_beside, set_permissions, stopped,
+    unchanged, unsupported,
 };
 use super::{
-    Applied, Change, Direction, Expect, Operation, Restored, Writing, index,
+    Applied, Change, Direction, Expect, Operation, Writing, index,
     partial::{self, Part},
-    store::{self, EntryObjects, LockedStore, Log},
+    store::{self, EntryObjects, LockedStore, Log, Step},
     txn::{Published, Txn},
 };
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
@@ -35,6 +36,13 @@ impl DiscardChange {
             .filter(|discarded| discarded.after != Content::Absent)
             .map(|discarded| discarded.path.as_str())
             .collect()
+    }
+
+    fn without(&self, unplaced: &[Placement]) -> Self {
+        let unplaced: BTreeSet<&str> = unplaced.iter().map(|file| file.path.as_str()).collect();
+        let mut paths = self.paths.clone();
+        paths.retain(|discarded| !unplaced.contains(discarded.path.as_str()));
+        Self { paths }
     }
 }
 
@@ -391,7 +399,7 @@ fn land(
         }
         Err(unsaved) => {
             let entry = store.entry(applied.id);
-            if place_step(&txn, rows, &entry, &discard, Direction::Undo).is_ok() {
+            if put_back(&txn, rows, &entry, &discard).is_ok() {
                 return Err(stopped(refusal, &store::unwritable(unsaved).message));
             }
             let files = entry.files();
@@ -413,19 +421,60 @@ fn land(
     Err(stopped(refusal, &done))
 }
 
-pub(super) fn step(
+/// Saves the stepped log just before it replaces the first file. From then on
+/// the entry holds the only copy of each replaced edit, and the next write
+/// deletes every entry on the redo side. So a Redo that stops or dies partway
+/// leaves its entry on the undo side.
+pub(super) fn redo(
     txn: &Txn<'_>,
+    store: &LockedStore,
     entry: &EntryObjects,
     change: &DiscardChange,
-    direction: Direction,
-) -> Result<Restored, RepositoryError> {
+    step: &Step,
+) -> Result<(), RepositoryError> {
     let rows = index::read(txn)?;
-    place_step(txn, &rows, entry, change, direction)?;
-    if direction == Direction::Undo {
-        return Ok(Restored::AlreadyThere);
+    let files = entry.files();
+    let pending = check_files(
+        &txn.repo().root,
+        &rows,
+        &files,
+        &change.paths,
+        Direction::Redo,
+        &DISCARD,
+    )?;
+    if pending.is_empty() {
+        store.save(step.log())?;
     }
+    let reached = Cell::new(0_usize);
+    place_checked(
+        txn,
+        entry.id(),
+        &files,
+        &pending,
+        Direction::Redo,
+        &DISCARD_WORDS,
+        |path| {
+            before_placing(path);
+            if reached.get() == 0 {
+                store.save(step.log())?;
+            }
+            reached.set(reached.get() + 1);
+            Ok(())
+        },
+    )
+    .inspect_err(|_| {
+        // The last path reached is the one that stopped the Redo. If this
+        // write fails, the entry stays on the undo side and lists every path.
+        let _ = match reached.get().saturating_sub(1) {
+            0 => store.save(&step.log().stepped(Direction::Undo)),
+            placed => {
+                let kept = change.without(&pending[placed..]);
+                store.write(entry.id(), "change.json", &Change::Discard(kept))
+            }
+        };
+    })?;
     refresh(txn, &rows, &change.tracked());
-    Ok(Restored::Staged)
+    Ok(())
 }
 
 /// Git trusts an entry's stat data, and when the size it holds differs from
@@ -488,12 +537,11 @@ pub(super) fn refresh(txn: &Txn<'_>, rows: &index::Rows, paths: &[&str]) {
         .run(txn.deadline());
 }
 
-fn place_step(
+pub(super) fn put_back(
     txn: &Txn<'_>,
     rows: &index::Rows,
     entry: &EntryObjects,
     change: &DiscardChange,
-    direction: Direction,
 ) -> Result<(), RepositoryError> {
     let files = entry.files();
     let pending = check_files(
@@ -501,7 +549,7 @@ fn place_step(
         rows,
         &files,
         &change.paths,
-        direction,
+        Direction::Undo,
         &DISCARD,
     )?;
     place_checked(
@@ -509,7 +557,7 @@ fn place_step(
         entry.id(),
         &files,
         &pending,
-        direction,
+        Direction::Undo,
         &DISCARD_WORDS,
         |path| {
             before_placing(path);
