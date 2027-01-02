@@ -131,7 +131,7 @@
       "fn": "folders",
       "inOrder": [
         "supported\\(hand_over\\(&folder\\)\\)\\?,",
-        "error\\.kind\\(\\) == io::ErrorKind::PermissionDenied => \\{\\}",
+        "io::ErrorKind::PermissionDenied \\| io::ErrorKind::NotFound",
         "libc::F_FULLFSYNC"
       ],
       "model": "FsyncFoldersOfStore and FsyncFoldersOfWorktree finish before the next step, which can be on another disk"
@@ -275,7 +275,7 @@
         "Direction::Undo",
         "place_checked\\(",
         "Direction::Undo",
-        "discarded\\.before != Content::Absent",
+        "\\.paths\\s*\\.iter\\(\\)\\s*\\.flat_map\\(",
         "ancestors\\(\\)\\.skip\\(1\\)",
         "flush::folders\\(&folders\\)"
       ],

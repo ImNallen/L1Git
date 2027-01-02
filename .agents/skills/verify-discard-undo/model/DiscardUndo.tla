@@ -254,7 +254,7 @@ UndoPlacesAFile ==
          /\ Loop(UndoPlaced, todo \ {p}, placed \cup {p})
     /\ UNCHANGED <<disk, discarded, requests, losses>>
 
-\* put_back(): flush::folders() of every file the entry restores, placed or not
+\* put_back(): flush::folders() of every file the entry lists, placed or not
 UndoFsyncsFolders ==
     /\ pc = "u_names"
     /\ FsyncFoldersOfWorktree

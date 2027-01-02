@@ -56,7 +56,7 @@ A pass covers this model under these bounds, not the whole of L1 Git.
 - **2a:** `discard.rs land()` syncs the copies before the record and the log name them (`EntryFsyncedFirst`). A sync after `pending()` would be too late: a kill between the two leaves a pending entry with unsynced copies, and a later Redo relies on them.
 - **2b:** `files.rs place_checked()` syncs each file that Undo restores before the first rename (`UndoFsyncsRestored`). `rename_across()` does so for a worktree on another disk than its Git folder. Otherwise a later write's `forget()` can delete the copies while the restored file is still empty on disk.
 - **2c:** `store.rs replace_json()` syncs `<name>.new` before its rename (`StoreWritesFsync`). An empty `log.json` or `change.json` makes L1 Git refuse the whole history.
-- **2d:** `keep_names()` syncs the entry's folders and the store folder before Discard or Redo replaces the first file. `put_back()` syncs the folders of the restored files before Undo saves the log (`FoldersFsynced`). On one disk that commits metadata in order, this part is not needed (`code-power` holds without it). The worktree and the undo store can be on two disks, and then nothing else orders a rename on one against a rename or delete on the other.
+- **2d:** `keep_names()` syncs the entry's folders and the store folder before Discard or Redo replaces the first file. `put_back()` syncs the folders of every file the entry lists, deleted ones included, before Undo saves the log (`FoldersFsynced`). On one disk that commits metadata in order, this part is not needed (`code-power` holds without it). The worktree and the undo store can be on two disks, and then nothing else orders a rename on one against a rename or delete on the other.
 - **2e:** `land()` and `place_checked()` sync HEAD's version before Discard or Redo renames it into place (`HeadFsynced`). Git still has that version, so an empty one loses no work by itself. But Undo takes an empty file for your newer edit and refuses the whole entry, so the work would not come back with Undo.
 
 What a sync means on each system (`flush.rs`):
@@ -67,7 +67,7 @@ What a sync means on each system (`flush.rs`):
 
 ## Coverage and sync
 
-Last confirmed that the model describes the code at **commit `755807fc533a3968dc933c2e3a019d42263e276c`** ("fix(undo): keep discarded work through a power cut"). That commit is on a pull request branch. If your clone lacks it after a squash merge, run `git fetch origin 755807fc533a3968dc933c2e3a019d42263e276c`.
+Last confirmed that the model describes the code at **commit `c6279528d663357fd5f74409dd967c364c85132d`** ("fix(undo): keep an undone deletion through a power cut"). That commit is on a pull request branch. If your clone lacks it after a squash merge, run `git fetch origin c6279528d663357fd5f74409dd967c364c85132d`.
 
 | File (`crates/git-core/src/write/`) | Functions the model stands for |
 | --- | --- |
@@ -84,7 +84,7 @@ Last confirmed that the model describes the code at **commit `755807fc533a3968dc
 **Does a change touch the verified code?** Run:
 
 ```sh
-git diff --stat 755807fc533a3968dc933c2e3a019d42263e276c -- crates/git-core/src/write/{discard,store,files,change,txn,mod,flush}.rs
+git diff --stat c6279528d663357fd5f74409dd967c364c85132d -- crates/git-core/src/write/{discard,store,files,change,txn,mod,flush}.rs
 ```
 
 If it lists changes to the functions above, run the check. Move the sync commit (here and in the command) forward only after you have read those changes and confirmed that the model, anchors and configurations still describe the code at the new commit.

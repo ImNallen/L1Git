@@ -37,15 +37,21 @@ fn main() {
             git(root, &["config", "user.name", "Ada"]);
             git(root, &["config", "user.email", "ada@example.test"]);
             fs::write(root.join("tracked"), "one\n").unwrap();
-            fs::write(root.join("deleted"), "one\n").unwrap();
+            fs::create_dir(root.join("folder")).unwrap();
+            fs::write(root.join("folder/deleted"), "one\n").unwrap();
             git(root, &["add", "-A"]);
             git(root, &["commit", "-qm", "initial"]);
             fs::write(root.join("tracked"), TRACKED).unwrap();
             fs::write(root.join("untracked"), UNTRACKED).unwrap();
-            fs::remove_file(root.join("deleted")).unwrap();
+            fs::remove_file(root.join("folder/deleted")).unwrap();
         }
         "discard" => {
-            let (entries, expect) = pick(&["deleted", "tracked", "untracked"]);
+            let (entries, expect) = pick(&["folder/deleted", "tracked", "untracked"]);
+            l1.write(repo, &Operation::Discard { entries }, &expect)
+                .unwrap();
+        }
+        "discard-deletion" => {
+            let (entries, expect) = pick(&["folder/deleted"]);
             l1.write(repo, &Operation::Discard { entries }, &expect)
                 .unwrap();
         }
@@ -84,7 +90,7 @@ fn main() {
             };
             let kept = holds("tracked", TRACKED)
                 && holds("untracked", UNTRACKED)
-                && !root.join("deleted").exists();
+                && !root.join("folder/deleted").exists();
             println!("{} {stopped}", if kept { "kept" } else { "LOST" });
         }
         _ => panic!("no action {action}"),

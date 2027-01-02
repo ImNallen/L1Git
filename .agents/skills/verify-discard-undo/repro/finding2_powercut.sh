@@ -89,6 +89,7 @@ ROWS=(
   "two disks: discard|two tree discard"
   "two disks: discard, undo, redo|two tree discard undo sync redo"
   "two disks: discard, undo, stage|two store discard sync undo stage"
+  "the same with only a deleted file|two store discard-deletion sync undo stage"
 )
 bad=0
 declare -A lost
