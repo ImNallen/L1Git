@@ -42,15 +42,20 @@ pub(super) fn order(path: &Path) -> io::Result<()> {
 }
 
 /// On Unix, waits until the names in these folders are on disk. They share one
-/// disk. A folder can allow changes and still refuse to be opened. Undo has to
-/// work there too, so that folder is skipped. Windows cannot flush a folder, so
-/// this does nothing there. NTFS logs renames in order, but only on one disk.
+/// disk. Undo has to work when a folder refuses to be opened, or when the
+/// folder of a file it deletes is gone, so both are skipped. Windows cannot
+/// flush a folder, so this does nothing there. NTFS logs renames in order, but
+/// only on one disk.
 pub(super) fn folders(paths: &[PathBuf]) -> io::Result<()> {
     #[cfg(unix)]
     for path in paths {
         match File::open(path) {
             Ok(folder) => supported(hand_over(&folder))?,
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                ) => {}
             Err(error) => return Err(error),
         }
     }

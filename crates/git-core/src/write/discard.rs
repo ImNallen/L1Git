@@ -591,7 +591,6 @@ pub(super) fn put_back(
     let folders: BTreeSet<&Path> = change
         .paths
         .iter()
-        .filter(|discarded| discarded.before != Content::Absent)
         .flat_map(|discarded| Path::new(&discarded.path).ancestors().skip(1))
         .collect();
     let folders: Vec<PathBuf> = folders.iter().map(|folder| root.join(folder)).collect();
@@ -1098,8 +1097,8 @@ mod tests {
     }
 
     #[test]
-    fn undo_puts_back_a_read_only_file() {
-        let repo = Repo::new(&[("a", "one\n")]);
+    fn undo_puts_back_an_untracked_read_only_file() {
+        let repo = Repo::new(&[("other", "one\n")]);
         repo.put("a", "work a\n");
         let mut kept = fs::metadata(repo.root.join("a")).unwrap().permissions();
         kept.set_readonly(true);
