@@ -429,7 +429,7 @@ impl LockedStore {
         }
     }
 
-    fn write(
+    pub(super) fn write(
         &self,
         id: EntryId,
         name: &str,
@@ -619,7 +619,7 @@ impl Log {
         }
     }
 
-    fn stepped(&self, direction: Direction) -> Self {
+    pub(super) fn stepped(&self, direction: Direction) -> Self {
         let undone = match direction {
             Direction::Undo => self.undone + 1,
             Direction::Redo => self.undone - 1,

@@ -127,8 +127,18 @@ impl Change {
                 Ok(None)
             }
             Self::Discard(change) => {
-                let txn = Txn::begin(repo, deadline)?;
-                discard::step(&txn, entry, change, direction)?.finish(txn, store, step, self)
+                let mut txn = Txn::begin(repo, deadline)?;
+                match direction {
+                    Direction::Undo => {
+                        discard::put_back(&txn, &index::read(&txn)?, entry, change)?;
+                        store.save(step.log())?;
+                        Ok(None)
+                    }
+                    Direction::Redo => {
+                        discard::redo(&txn, store, entry, change, &step)?;
+                        Ok(Some(txn.publish(self)?))
+                    }
+                }
             }
             Self::Branch(change) => {
                 branches::step(repo, entry, change, direction, deadline)?;
