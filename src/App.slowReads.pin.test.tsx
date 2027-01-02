@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import {
   get,
   historyRow,
+  inspectorTitle,
   installHarness,
   mountApp,
   openFirstFile,
@@ -94,6 +95,7 @@ async function startFileHistory(app: Harness) {
 }
 
 const placeholder = () => get("region", "Commit history");
+const inspector = () => get("complementary", "Commit inspector");
 const revisions = () => query("listbox", "Commits that changed this file");
 const cancelled = (app: Harness) =>
   app.bridge.log
@@ -128,8 +130,15 @@ it("a slow open says so only after the delay, until the history arrives", () =>
     expect(get("status", undefined, placeholder()).textContent).toBe(
       "Reading history…",
     );
-    const rows = placeholder().querySelector('[aria-hidden="true"]');
-    expect(rows?.children.length).toBeGreaterThan(3);
+    expect(placeholder().querySelector("h2")?.textContent).toBe(
+      "other commits",
+    );
+    expect(placeholder().querySelectorAll("tbody tr").length).toBeGreaterThan(
+      3,
+    );
+    expect(get("status", undefined, inspector()).textContent).toBe(
+      "Reading commit…",
+    );
     expect(get("status", "Loading branches…")).toBeTruthy();
 
     await answer();
@@ -137,6 +146,7 @@ it("a slow open says so only after the delay, until the history arrives", () =>
     expect(query("status", /^(Reading|Loading)/)).toBeNull();
     expect(seen().toSorted()).toEqual([
       "Loading branches…",
+      "Reading commit…",
       "Reading history…",
     ]);
   }));
@@ -303,3 +313,76 @@ it("leaving a file history that answered cancels nothing", async () => {
   expect(query("region", "Changes to notes.txt")).toBeNull();
   expect(cancelled(app)).toEqual([]);
 });
+
+it("the toolbar stays in place while a repository opens", async () => {
+  const app = await mountApp();
+  const answer = await startOpening(app);
+  const fetch = () => get("button", "Fetch") as HTMLButtonElement;
+  const search = () =>
+    document.querySelector<HTMLInputElement>(".history-search input");
+  expect(fetch().disabled).toBe(true);
+  expect(search()?.disabled).toBe(true);
+  await answer();
+  expect(fetch().disabled).toBe(false);
+  expect(search()?.disabled).toBe(false);
+});
+
+it("a fast commit shows no indicator, not even for a moment", () =>
+  withFakeTimers(async () => {
+    const app = await mountApp();
+    const seen = indicators();
+    const detail = app.bridge.hold("commitDetail", PIN);
+    await app.click(historyRow("Second,"));
+    await detail.arrived;
+    await wait(app, SOON);
+    expect(inspectorTitle()).toBeNull();
+    detail.release();
+    await app.settle();
+    expect(inspectorTitle()).toBe("Second");
+    await wait(app, SLOW_MS * 2);
+    expect(seen()).toEqual([]);
+  }));
+
+it("a slow commit shows what the history knows, then the rest", () =>
+  withFakeTimers(async () => {
+    const app = await mountApp();
+    const detail = app.bridge.hold("commitDetail", PIN);
+    await app.click(historyRow("Second,"));
+    await detail.arrived;
+    await wait(app, SLOW_MS);
+    expect(get("status", "Reading commit…")).toBeTruthy();
+    const title = inspector().querySelector("h2");
+    expect(title?.textContent).toBe("Second");
+    expect(get("button", /^Copy commit SHA 2222222/)).toBeTruthy();
+    expect(inspector().textContent).toContain("Pin Author");
+    expect(get("button", /^Changed files/).textContent).toBe("Changed files");
+    expect(query("textbox", "Filter changed files")).toBeNull();
+
+    detail.release();
+    await app.settle();
+    expect(query("status", "Reading commit…")).toBeNull();
+    expect(inspector().querySelector("h2")).toBe(title);
+    expect(get("textbox", "Filter changed files")).toBeTruthy();
+  }));
+
+it("a slow comparison shows both ends, then the files", () =>
+  withFakeTimers(async () => {
+    const app = await mountApp();
+    await app.click(historyRow("Main tip,"));
+    const detail = app.bridge.hold("commitDetail", PIN);
+    await app.act(() => {
+      historyRow("Second,").dispatchEvent(
+        new MouseEvent("click", { bubbles: true, ctrlKey: true }),
+      );
+    });
+    await detail.arrived;
+    await wait(app, SLOW_MS);
+    expect(get("status", "Reading comparison…")).toBeTruthy();
+    expect(inspectorTitle()).toBe("Compared commits");
+    expect(inspector().textContent).toContain("Main tip");
+    expect(inspector().textContent).toContain("Second");
+    detail.release();
+    await app.settle();
+    expect(query("status", "Reading comparison…")).toBeNull();
+    expect(inspectorTitle()).toBe("Compared commits");
+  }));

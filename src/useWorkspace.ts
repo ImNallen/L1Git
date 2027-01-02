@@ -99,6 +99,7 @@ type DetailKey = {
 export type DetailState =
   | { kind: "empty" }
   | ({ kind: "loading" } & DetailKey)
+  | ({ kind: "slow" } & DetailKey)
   | ({ kind: "ready"; detail: CommitDetail } & DetailKey)
   | ({ kind: "error"; error: Problem } & DetailKey);
 /** `superseded` means another repository opened while this one was read. */
@@ -187,6 +188,11 @@ export function useWorkspace() {
   );
   const [selection, setSelection] = useState<Selection | null>(null);
   const [detail, setDetail] = useState<DetailState>({ kind: "empty" });
+  useSlow(
+    detail.kind === "loading" ? detail : null,
+    setDetail,
+    (loading): DetailState => ({ ...loading, kind: "slow" }),
+  );
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [fileDiff, setFileDiff] = useState<FileDiffState>({ kind: "closed" });
   useSlow(
@@ -508,7 +514,8 @@ export function useWorkspace() {
     }
     detailReader.want({ root, comparison, targetStatusReads });
     setDetail((shown) =>
-      shown.kind === "ready" &&
+      shown.kind !== "empty" &&
+      shown.kind !== "error" &&
       shown.root === root &&
       sameComparison(shown.comparison, comparison)
         ? shown
@@ -659,6 +666,7 @@ export function useWorkspace() {
       comparison === null ||
       detail.kind === "empty" ||
       detail.kind === "loading" ||
+      detail.kind === "slow" ||
       detail.root !== root ||
       !sameComparison(detail.comparison, comparison)
     )

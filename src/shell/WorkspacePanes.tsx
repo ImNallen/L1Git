@@ -99,7 +99,12 @@ export function WorkspacePanes({
           )}
         </>
       ) : view.opening ? (
-        <HistoryPlaceholder slow={workspace.kind === "slow"} />
+        <HistoryPlaceholder
+          slow={workspace.kind === "slow"}
+          name={view.opening.name}
+          columns={columns.visible}
+          searchSlot={searchSlot}
+        />
       ) : workspace.kind === "error" ? (
         <div className="workspace-empty">
           <div className="empty-icon error-icon">

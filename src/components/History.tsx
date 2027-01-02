@@ -91,7 +91,8 @@ import {
   commitCount,
   useNowSeconds,
 } from "./HistoryCells";
-import { Reading } from "./Reading";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+import { HistoryHeadings, HistorySkeleton } from "./Skeleton";
 import { MoreRefs, RefBadge } from "./RefBadges";
 import { primaryModifier } from "../actions";
 import { useRowHeights } from "../textDensity";
@@ -741,24 +742,7 @@ export function History({
               style={{ gridTemplateColumns: layout.template }}
               aria-rowindex={1}
             >
-              <th role="columnheader" scope="col">
-                Graph
-              </th>
-              <th role="columnheader" scope="col">
-                Commit
-              </th>
-              {layout.columns.map((column) => (
-                <th
-                  key={column.id}
-                  role="columnheader"
-                  scope="col"
-                  className={
-                    column.id === "changes" ? "changes-header" : undefined
-                  }
-                >
-                  {column.label}
-                </th>
-              ))}
+              <HistoryHeadings columns={layout.columns} />
             </tr>
           </thead>
           <tbody>
@@ -1108,10 +1092,32 @@ function rowId(id: RowId): string {
 }
 
 /** Holds the history pane while a repository opens for the first time. */
-export function HistoryPlaceholder({ slow }: { slow: boolean }) {
+export function HistoryPlaceholder({
+  slow,
+  name,
+  columns,
+  searchSlot,
+}: {
+  slow: boolean;
+  name: string;
+  columns: ReadonlySet<ColumnId>;
+  searchSlot: HTMLElement | null;
+}) {
   return (
     <section className="history" aria-label="Commit history" aria-busy>
-      {slow && <Reading what="history" />}
+      {searchSlot &&
+        createPortal(
+          <div className="history-search">
+            <WorkspaceIcon name="SettingsSearch" />
+            <input
+              disabled
+              aria-label="Search history"
+              placeholder="Search commits"
+            />
+          </div>,
+          searchSlot,
+        )}
+      {slow && <HistorySkeleton name={name} columns={columns} />}
     </section>
   );
 }

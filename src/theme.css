@@ -3,6 +3,7 @@
 @import "./styles/history.css";
 @import "./styles/inspector.css";
 @import "./styles/diff.css";
+@import "./styles/skeleton.css";
 @import "./styles/dialog.css";
 @import "./styles/addPalette.css";
 @import "./styles/settings.css";

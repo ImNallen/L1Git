@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { FileX2, TriangleAlert } from "lucide-react";
 import { File, Virtualizer } from "@pierre/diffs/react";
 import type { LineAnnotation } from "@pierre/diffs/react";
@@ -23,7 +23,7 @@ import type { Read } from "../useRead";
 import { patchText } from "../domain/fileSides";
 import { Diff } from "./FilePatchView";
 import type { DiffStyle } from "./FilePatchView";
-import { Reading } from "./Reading";
+import { BlameSkeleton, DiffSkeleton, FileHistorySkeleton } from "./Skeleton";
 
 /** A file as it is in one commit. */
 export type Revision = { root: RepositoryRoot; oid: Oid; path: string };
@@ -43,7 +43,13 @@ export function FileHistory({
     (signal) => repositories.fileHistory(root, oid, path, signal),
   );
   if (history.kind !== "ready")
-    return <Pending read={history} what="history" onRetry={retry} />;
+    return (
+      <Pending
+        read={history}
+        skeleton={<FileHistorySkeleton />}
+        onRetry={retry}
+      />
+    );
   const [newest] = history.value;
   if (newest === undefined)
     return (
@@ -155,7 +161,13 @@ function RevisionDiff({ revision, ...look }: { revision: Revision } & Look) {
     repositories.filePatch(root, singleCommit(oid), path),
   );
   if (patch.kind !== "ready")
-    return <Pending read={patch} what="changes" onRetry={retry} />;
+    return (
+      <Pending
+        read={patch}
+        skeleton={<DiffSkeleton what="this file's changes" />}
+        onRetry={retry}
+      />
+    );
   return (
     <Diff
       diff={patch.value}
@@ -223,7 +235,9 @@ export function FileBlame({
     [theme, painted, ranges, selectable, onSelectCommit],
   );
   if (blame.kind !== "ready")
-    return <Pending read={blame} what="blame" onRetry={retry} />;
+    return (
+      <Pending read={blame} skeleton={<BlameSkeleton />} onRetry={retry} />
+    );
   const value = blame.value;
   if (value.kind !== "text")
     return (
@@ -311,15 +325,15 @@ function BlameEntry({
 
 function Pending({
   read,
-  what,
+  skeleton,
   onRetry,
 }: {
   read: Exclude<Read<unknown>, { kind: "ready" }>;
-  what: string;
+  skeleton: ReactNode;
   onRetry: () => void;
 }) {
   if (read.kind === "loading") return null;
-  if (read.kind === "slow") return <Reading what={`this file's ${what}`} />;
+  if (read.kind === "slow") return skeleton;
   return <ReadProblem error={read.error} onRetry={onRetry} />;
 }
 

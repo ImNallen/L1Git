@@ -50,7 +50,7 @@ import type { RefsState } from "../useRepositoryRefs";
 import type { SidebarNavigation } from "../shell/useNavigation";
 import type { SidebarRefActions } from "../shell/useRefWrites";
 import { ContextMenu, opensMenu } from "./ContextMenu";
-import { WhenSlow } from "./Reading";
+import { WhenSlow } from "./Skeleton";
 import { RepositoryBranches } from "./RepositoryBranches";
 import { SyncCounts } from "./SyncCounts";
 import { useRovingRows } from "./useRovingRows";

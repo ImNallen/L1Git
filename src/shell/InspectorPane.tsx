@@ -1,5 +1,6 @@
 import { CommitInspector, InspectorFrame } from "../components/CommitInspector";
 import { PaneDivider } from "../components/PaneDivider";
+import { CommitSkeleton } from "../components/Skeleton";
 import type { RepositorySnapshot } from "../domain/repository";
 import type { HistoryPane } from "./useHistoryPane";
 import { INSPECTOR_WIDTH } from "./useLayout";
@@ -61,7 +62,9 @@ export function InspectorPane({
             writes={staging.inspectorWrites}
           />
         ) : (
-          <InspectorFrame />
+          <InspectorFrame>
+            {app.workspace.kind === "slow" && <CommitSkeleton />}
+          </InspectorFrame>
         )}
       </div>
     </>

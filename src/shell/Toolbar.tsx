@@ -112,12 +112,13 @@ export function Toolbar({
       data-tauri-drag-region
     >
       <div className="toolbar-actions">
-        {snapshot &&
+        {shown &&
           menus.map(({ kind, label }) => (
             <div className="toolbar-action-group" key={kind}>
               {kind === "branch" && <span className="toolbar-separator" />}
               <button
                 className={`button toolbar-action ${kind}`}
+                disabled={!snapshot}
                 aria-haspopup="menu"
                 aria-expanded={menu?.kind === kind}
                 aria-busy={running === kind || undefined}

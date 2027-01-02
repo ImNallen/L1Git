@@ -20,7 +20,7 @@ import { patchText } from "../domain/fileSides";
 import { Diff } from "./FilePatchView";
 import type { DiffStyle, Parts } from "./FilePatchView";
 import { FileBlame, FileHistory } from "./FileRevisions";
-import { Reading } from "./Reading";
+import { DiffSkeleton } from "./Skeleton";
 import { revisionOf } from "./revision";
 import { shortOid } from "../domain/shortOid";
 
@@ -234,7 +234,7 @@ export function FileDiffPane({
           onSelectCommit={onSelectCommit}
         />
       ) : state.kind === "loading" ? null : state.kind === "slow" ? (
-        <Reading what="changes" />
+        <DiffSkeleton what="changes" />
       ) : state.kind === "error" ? (
         <div className="file-diff-empty">
           {state.error.kind === "gitFailed" ? (
