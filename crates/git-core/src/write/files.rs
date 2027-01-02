@@ -1,4 +1,4 @@
-use super::{Applied, Direction, EntryId, index, txn::Txn};
+use super::{Applied, Direction, EntryId, flush, index, txn::Txn};
 use crate::{ErrorKind, RepositoryError, StaleReason};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -164,8 +164,12 @@ pub(super) fn place_checked(
         let temporary = scratch.0.join(at.to_string());
         prepare(&placement.to, files, &temporary)
             .map_err(|error| failed(&placement.path, &error))?;
+        if matches!(placement.to, Content::File { .. }) {
+            flush::file(&temporary).map_err(|error| failed(&placement.path, &error))?;
+        }
         prepared.push(temporary);
     }
+    flush::order(scratch.path()).map_err(|error| failed("a scratch folder", &error))?;
     let mut placed = 0;
     pending
         .iter()
@@ -465,7 +469,9 @@ fn rename_across(prepared: &Path, file: &Path, beside: &Path) -> io::Result<()> 
     let copied = if fs::symlink_metadata(prepared)?.is_symlink() {
         fs::read_link(prepared).and_then(|target| symlink(&link_bytes(target), beside))
     } else {
-        fs::copy(prepared, beside).map(drop)
+        fs::copy(prepared, beside)
+            .and_then(|_| flush::file(beside))
+            .and_then(|()| flush::order(beside))
     };
     let renamed = copied.and_then(|()| fs::rename(beside, file));
     if renamed.is_err() {

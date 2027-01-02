@@ -10,6 +10,7 @@ mod commit;
 mod conflicts;
 mod discard;
 mod files;
+mod flush;
 mod index;
 mod merge;
 mod partial;

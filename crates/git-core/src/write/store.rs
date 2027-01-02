@@ -1,5 +1,5 @@
 use super::{
-    Applied, Change, Direction, EntryId, Operation, Repo,
+    Applied, Change, Direction, EntryId, Operation, Repo, flush,
     txn::{Runner, Txn},
 };
 use crate::{
@@ -283,11 +283,17 @@ impl LockedStore {
     }
 
     pub(super) fn save(&self, log: &Log) -> Result<(), RepositoryError> {
-        let temporary = self.dir.join("log.json.new");
-        let bytes = serde_json::to_vec(log).map_err(|error| unwritable(io::Error::other(error)))?;
-        fs::write(&temporary, bytes)
-            .and_then(|()| fs::rename(&temporary, self.dir.join("log.json")))
-            .map_err(unwritable)
+        replace_json(&self.dir.join("log.json"), log).map_err(unwritable)
+    }
+
+    /// Waits until the log and every name in the entry are on disk. The
+    /// worktree can be on another disk, so nothing else keeps them ahead of the
+    /// files that a discard replaces.
+    pub(super) fn keep_names(&self, entry: &EntryObjects) -> Result<(), RepositoryError> {
+        let files = entry.files();
+        let up_to_undo_dir: Vec<PathBuf> =
+            files.ancestors().take(5).map(Path::to_path_buf).collect();
+        flush::folders(&up_to_undo_dir).map_err(unwritable)
     }
 
     pub(super) fn entry(&self, id: EntryId) -> EntryObjects {
@@ -439,11 +445,19 @@ impl LockedStore {
     }
 
     fn write_file(&self, id: EntryId, name: &str, value: &impl Serialize) -> io::Result<()> {
-        let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-        let file = self.entry_dir(id).join(name);
-        let temporary = self.entry_dir(id).join(format!("{name}.new"));
-        fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, file))
+        replace_json(&self.entry_dir(id).join(name), value)
     }
+}
+
+fn replace_json(file: &Path, value: &impl Serialize) -> io::Result<()> {
+    let temporary = file.with_extension("json.new");
+    fs::write(
+        &temporary,
+        serde_json::to_vec(value).map_err(io::Error::other)?,
+    )?;
+    flush::file(&temporary)?;
+    flush::order(&temporary)?;
+    fs::rename(&temporary, file)
 }
 
 impl Deref for LockedStore {

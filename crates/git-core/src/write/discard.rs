@@ -5,7 +5,7 @@ use super::files::{
     unchanged, unsupported,
 };
 use super::{
-    Applied, Change, Direction, Expect, Operation, Writing, index,
+    Applied, Change, Direction, Expect, Operation, Writing, flush, index,
     partial::{self, Part},
     store::{self, EntryObjects, LockedStore, Log, Step},
     txn::{Published, Txn},
@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    io,
-    path::Path,
+    fs, io,
+    path::{Path, PathBuf},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +318,15 @@ pub(super) fn checkout_prefix(checkout: &Path) -> String {
     format!("--prefix={}", prefix.to_string_lossy())
 }
 
+/// Needs no `flush::order`, because `replace_json` orders these copies ahead of
+/// the record that names them.
+fn sync_copies(files: &Path) -> io::Result<()> {
+    for copy in fs::read_dir(files)? {
+        flush::file(&copy?.path())?;
+    }
+    Ok(())
+}
+
 pub(super) enum After {
     Absent,
     Checkout,
@@ -363,8 +372,19 @@ fn land(
                     })
                 })
                 .collect::<Result<_, RepositoryError>>()?;
+            sync_copies(&files).map_err(store::unwritable)?;
             Ok(DiscardChange { paths })
         })?;
+    // If a power cut emptied one of these, Undo would take it for a newer edit
+    // and refuse.
+    for discarded in &discard.paths {
+        if matches!(discarded.after, Content::File { .. }) {
+            flush::file(&checkout.join(&discarded.path))
+                .map_err(|error| failed(&discarded.path, &error))?;
+        }
+    }
+    flush::order(&txn.repo().git_dir).map_err(|error| failed("a scratch folder", &error))?;
+    store.keep_names(&store.entry(applied.id))?;
     let mut placed = 0;
     let failure: Option<RepositoryError> = discard
         .paths
@@ -457,6 +477,7 @@ pub(super) fn redo(
             before_placing(path);
             if reached.get() == 0 {
                 store.save(step.log())?;
+                store.keep_names(entry)?;
             }
             reached.set(reached.get() + 1);
             Ok(())
@@ -563,7 +584,18 @@ pub(super) fn put_back(
             before_placing(path);
             Ok(())
         },
-    )
+    )?;
+    // The next write can delete the copies, which can be on another disk. Sync
+    // every path, because an Undo that was killed can leave names unsynced.
+    let root = &txn.repo().root;
+    let folders: BTreeSet<&Path> = change
+        .paths
+        .iter()
+        .filter(|discarded| discarded.before != Content::Absent)
+        .flat_map(|discarded| Path::new(&discarded.path).ancestors().skip(1))
+        .collect();
+    let folders: Vec<PathBuf> = folders.iter().map(|folder| root.join(folder)).collect();
+    flush::folders(&folders).map_err(|error| failed("the worktree", &error))
 }
 
 #[cfg(test)]
@@ -1030,6 +1062,54 @@ mod tests {
         repo.coordinator.undo(repo.path(), applied.id).unwrap();
         assert!(!leftover.exists());
         assert_eq!(repo.git(&["status", "--porcelain"]), " M f\n");
+    }
+
+    #[test]
+    fn undo_works_after_the_folder_of_a_file_it_deletes_is_gone() {
+        let repo = Repo::new(&[("a", "one\n"), ("folder/b", "one\n")]);
+        repo.put("a", "work a\n");
+        fs::remove_dir_all(repo.root.join("folder")).unwrap();
+        let (operation, expect) = repo.request(&["a", "folder/b"]);
+        let applied = repo
+            .coordinator
+            .write(repo.path(), &operation, &expect)
+            .unwrap();
+        assert_eq!(repo.read("folder/b"), "one\n");
+        fs::remove_dir_all(repo.root.join("folder")).unwrap();
+        repo.coordinator.undo(repo.path(), applied.id).unwrap();
+        assert_eq!(repo.read("a"), "work a\n");
+        assert!(!repo.root.join("folder").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn undo_works_in_a_folder_that_cannot_be_listed() {
+        let repo = Repo::new(&[("folder/a", "one\n")]);
+        repo.put("folder/a", "work a\n");
+        let (operation, expect) = repo.request(&["folder/a"]);
+        lock_entries(&[repo.root.join("folder")], 0o300);
+        let undone = repo
+            .coordinator
+            .write(repo.path(), &operation, &expect)
+            .and_then(|applied| repo.coordinator.undo(repo.path(), applied.id));
+        lock_entries(&[repo.root.join("folder")], 0o700);
+        undone.unwrap();
+        assert_eq!(repo.read("folder/a"), "work a\n");
+    }
+
+    #[test]
+    fn undo_puts_back_a_read_only_file() {
+        let repo = Repo::new(&[("a", "one\n")]);
+        repo.put("a", "work a\n");
+        let mut kept = fs::metadata(repo.root.join("a")).unwrap().permissions();
+        kept.set_readonly(true);
+        fs::set_permissions(repo.root.join("a"), kept.clone()).unwrap();
+        repo.discarded_then_undone(&["a"]);
+        assert_eq!(repo.read("a"), "work a\n");
+        assert_eq!(
+            fs::metadata(repo.root.join("a")).unwrap().permissions(),
+            kept
+        );
     }
 
     #[test]
