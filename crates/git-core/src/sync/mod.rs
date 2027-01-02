@@ -25,6 +25,7 @@ use crate::{
     Advance, AdvanceOutcome, BranchRef, CommitsFetch, ErrorKind, FastForwardReport, FetchFailure,
     FetchMode, FetchOutcome, FetchSummary, GitHubRepository, Oid, RepositoryError,
     RepositoryOverview, SkipReason, WantedCommits,
+    file_history::FileHistories,
     git::{Deadline, LocalRead, LocalWrite, NoHooks, WriteDeadline},
     remotes,
 };
@@ -91,6 +92,7 @@ pub struct Coordinator {
     refreshes: Arc<Refreshes>,
     slots: Semaphore,
     clones: clone::Clones,
+    pub(crate) file_histories: FileHistories,
 }
 
 type Repositories = Arc<Mutex<HashMap<PathBuf, Arc<Locks>>>>;
@@ -158,6 +160,7 @@ impl Coordinator {
             refreshes: Arc::default(),
             slots: Semaphore::new(limits.network_slots),
             clones: clone::Clones::default(),
+            file_histories: FileHistories::default(),
         }
     }
 
@@ -481,7 +484,7 @@ fn capped(budget: Duration, cap: Option<Duration>) -> Duration {
     cap.map_or(budget, |cap| cap.min(budget))
 }
 
-fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

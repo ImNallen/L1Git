@@ -21,7 +21,6 @@ import {
   ChevronRight,
   FolderGit2,
   GitCommitHorizontal,
-  LoaderCircle,
 } from "lucide-react";
 import type {
   RepositoryRoot,
@@ -63,6 +62,7 @@ import {
 } from "./OperationInspector";
 import { shortOid } from "../domain/shortOid";
 import { MetaRow } from "./InspectorParts";
+import { FileRowsSkeleton, ReadingStatus, WhenSlow } from "./Skeleton";
 import type { OpenedFile } from "./InspectorParts";
 
 export type WorktreeWrites = {
@@ -499,10 +499,12 @@ export function WorktreeInspector({
           </>
         )}
         {changes === undefined ? (
-          <div className="inspector-empty" role="status">
-            <LoaderCircle size={23} className="spin" />
-            <p>Reading changes…</p>
-          </div>
+          <WhenSlow>
+            <div className="worktree-groups skeleton">
+              <ReadingStatus what="changes" />
+              <FileRowsSkeleton />
+            </div>
+          </WhenSlow>
         ) : changes.kind === "error" ? (
           <div className="inspector-empty">
             {changes.error.kind === "gitFailed" ? (

@@ -14,7 +14,11 @@ const rejectionSchema = z.object({ error: z.string() });
 /** The request never got to Rust, so nothing it asks for ran. */
 export class Unsent extends Error {}
 
-export async function send(route: Route, request: unknown): Promise<unknown> {
+export async function send(
+  route: Route,
+  request: unknown,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const serialized = JSON.stringify(request);
   if (new TextEncoder().encode(serialized).length > 4 * 1024 * 1024)
     throw new Unsent("This request exceeds the 4 MiB transport limit.");
@@ -34,6 +38,7 @@ export async function send(route: Route, request: unknown): Promise<unknown> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: serialized,
+      ...(signal && { signal }),
     });
   } catch {
     throw new Error(

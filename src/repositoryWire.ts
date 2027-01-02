@@ -81,6 +81,7 @@ type RepositoryRequest =
   | { op: "rebaseReview"; path: RepositoryRoot; reference: FullRef }
   | { op: "rebaseAbort"; path: RepositoryRoot; of: RebaseOf; head: Head }
   | { op: "snapshot"; path: string; history: number }
+  | { op: "waitForCommitGraph"; path: RepositoryRoot }
   | { op: "searchHistory"; path: RepositoryRoot; query: string }
   | { op: "refs"; path: RepositoryRoot }
   | { op: "commitDetail"; path: string; comparison: Comparison }
@@ -102,7 +103,14 @@ type RepositoryRequest =
       reviewed: Oid;
       head: Oid;
     }
-  | { op: "fileHistory"; path: RepositoryRoot; oid: Oid; file: string }
+  | {
+      op: "fileHistory";
+      path: RepositoryRoot;
+      oid: Oid;
+      file: string;
+      read: string;
+    }
+  | { op: "cancelFileHistory"; read: string }
   | { op: "blame"; path: RepositoryRoot; oid: Oid; file: string }
   | { op: "overview"; path: RepositoryRoot; mode: FetchMode }
   | {
@@ -180,6 +188,7 @@ const responseSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("rebaseReview"), data: rebaseReviewSchema }),
   z.object({ op: z.literal("rebaseAbort"), data: mergeStateSchema }),
   z.object({ op: z.literal("snapshot"), data: snapshotSchema }),
+  z.object({ op: z.literal("waitForCommitGraph") }),
   z.object({ op: z.literal("searchHistory"), data: historyMatchesSchema }),
   z.object({ op: z.literal("refs"), data: refsSchema }),
   z.object({ op: z.literal("commitDetail"), data: detailSchema }),
@@ -189,6 +198,7 @@ const responseSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("rangePatches"), data: rangePatchesSchema }),
   z.object({ op: z.literal("sinceReview"), data: sinceReviewSchema }),
   z.object({ op: z.literal("fileHistory"), data: fileHistorySchema }),
+  z.object({ op: z.literal("cancelFileHistory") }),
   z.object({ op: z.literal("blame"), data: blameSchema }),
   z.object({ op: z.literal("overview"), data: overviewSchema }),
   z.object({ op: z.literal("fetchCommits"), data: commitsFetchSchema }),
@@ -248,8 +258,11 @@ function answers<R extends RepositoryRequest>(
 
 export async function run<R extends RepositoryRequest>(
   request: R,
+  signal?: AbortSignal,
 ): Promise<Answer<R>> {
-  const response = responseSchema.parse(await send(repositoryRoute, request));
+  const response = responseSchema.parse(
+    await send(repositoryRoute, request, signal),
+  );
   if (!answers(request, response))
     throw new Error(
       `L1 Git's core answered ${response.op} to a ${request.op} request.`,

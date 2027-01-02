@@ -1,11 +1,16 @@
 use crate::{
-    Blame, BlameRange, Commit, ErrorKind, FileRevision, RepositoryError,
+    Blame, BlameRange, Commit, Coordinator, ErrorKind, FileRevision, RepositoryError,
     git::{self, Deadline, LocalRead},
     repository::{COMMIT_FORMAT, PATCH_LIMIT, non_utf8_path, parse_commits, root, verify_commit},
+    sync::lock_ignoring_poison,
 };
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const BLAME_LIMIT: usize = 16 * PATCH_LIMIT;
@@ -16,21 +21,61 @@ pub fn file_history(
     oid: &str,
     file: &str,
 ) -> Result<Vec<FileRevision>, RepositoryError> {
-    file_history_within(path, oid, file, Deadline::of(LocalRead::FileHistory))
+    file_history_within(
+        path,
+        oid,
+        file,
+        Deadline::of(LocalRead::FileHistory),
+        &|| false,
+    )
 }
 
 pub fn blame(path: &str, oid: &str, file: &str) -> Result<Blame, RepositoryError> {
     blame_within(path, oid, file, Deadline::of(LocalRead::Blame))
 }
 
-pub(crate) fn file_history_within(
+#[derive(Default)]
+pub(crate) struct FileHistories(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+impl Coordinator {
+    /// `cancel_file_history` with the same unique `read` stops it.
+    pub fn file_history(
+        &self,
+        path: &str,
+        oid: &str,
+        file: &str,
+        read: &str,
+    ) -> Result<Vec<FileRevision>, RepositoryError> {
+        let stop = Arc::new(AtomicBool::new(false));
+        lock_ignoring_poison(&self.file_histories.0).insert(read.to_owned(), Arc::clone(&stop));
+        let revisions = file_history_within(
+            path,
+            oid,
+            file,
+            self.deadline(LocalRead::FileHistory),
+            &|| stop.load(Ordering::SeqCst),
+        );
+        lock_ignoring_poison(&self.file_histories.0).remove(read);
+        revisions
+    }
+
+    /// Stops the file history `read` names, if it is running.
+    pub fn cancel_file_history(&self, read: &str) {
+        if let Some(stop) = lock_ignoring_poison(&self.file_histories.0).get(read) {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+fn file_history_within(
     path: &str,
     oid: &str,
     file: &str,
     deadline: Deadline,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Vec<FileRevision>, RepositoryError> {
     let root = file_root(path, oid, file, deadline)?;
-    let output = git::read(
+    let output = git::read_until(
         &root,
         &[
             "--literal-pathspecs",
@@ -46,6 +91,7 @@ pub(crate) fn file_history_within(
             file,
         ],
         deadline,
+        stop,
     )?;
     revisions(&output, file)
 }

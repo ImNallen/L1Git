@@ -23,7 +23,7 @@ import {
   RotateCcw,
   Tag,
 } from "lucide-react";
-import { mac } from "../repositories";
+import { mac, waitForCommitGraph } from "../repositories";
 import { compareRows, comparedRowId } from "../domain/comparison";
 import { replayEntry } from "../domain/merge";
 import type { Compare } from "../domain/comparison";
@@ -70,6 +70,7 @@ import type { CommitActions } from "../shell/useRefWrites";
 import type { CommitReplay } from "../shell/useMergePanel";
 import { useHistorySearch } from "../useHistorySearch";
 import { useLineStats } from "../useLineStats";
+import { useRead } from "../useRead";
 import { ContextMenu } from "./ContextMenu";
 import { HistorySearch } from "./HistorySearch";
 import { MotionBoundary } from "./MotionBoundary";
@@ -90,6 +91,8 @@ import {
   commitCount,
   useNowSeconds,
 } from "./HistoryCells";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+import { HistoryHeadings, HistorySkeleton } from "./Skeleton";
 import { MoreRefs, RefBadge } from "./RefBadges";
 import { primaryModifier } from "../actions";
 import { useRowHeights } from "../textDensity";
@@ -621,6 +624,9 @@ export function History({
     [visible, visibleColumns],
   );
   const lineStats = useLineStats(snapshot.root, visibleCommits);
+  const [graphWrite] = useRead(snapshot.root, (signal) =>
+    waitForCommitGraph(snapshot.root, signal),
+  );
   const graphWidth = Math.max(80, graph.lanes * 24 + 24);
   const layout = columnLayout(graphWidth, visibleColumns, shaLength);
   const selectionPaint = useRef<HTMLDivElement>(null);
@@ -691,6 +697,11 @@ export function History({
             history not loaded yet
           </span>
         )}
+        {graphWrite.kind === "slow" && (
+          <span className="history-partial history-optimizing" role="status">
+            Optimizing for faster opens
+          </span>
+        )}
       </div>
       <div className="history-scroll" ref={scrollRef}>
         <MotionBoundary {...rowMotion} />
@@ -731,24 +742,7 @@ export function History({
               style={{ gridTemplateColumns: layout.template }}
               aria-rowindex={1}
             >
-              <th role="columnheader" scope="col">
-                Graph
-              </th>
-              <th role="columnheader" scope="col">
-                Commit
-              </th>
-              {layout.columns.map((column) => (
-                <th
-                  key={column.id}
-                  role="columnheader"
-                  scope="col"
-                  className={
-                    column.id === "changes" ? "changes-header" : undefined
-                  }
-                >
-                  {column.label}
-                </th>
-              ))}
+              <HistoryHeadings columns={layout.columns} />
             </tr>
           </thead>
           <tbody>
@@ -1098,14 +1092,32 @@ function rowId(id: RowId): string {
 }
 
 /** Holds the history pane while a repository opens for the first time. */
-export function HistoryPlaceholder() {
+export function HistoryPlaceholder({
+  slow,
+  name,
+  columns,
+  searchSlot,
+}: {
+  slow: boolean;
+  name: string;
+  columns: ReadonlySet<ColumnId>;
+  searchSlot: HTMLElement | null;
+}) {
   return (
     <section className="history" aria-label="Commit history" aria-busy>
-      <div className="history-pending" aria-hidden="true">
-        {[46, 62, 38, 55, 70, 42, 58, 35].map((width, index) => (
-          <span key={index} style={{ width: `${width}%` }} />
-        ))}
-      </div>
+      {searchSlot &&
+        createPortal(
+          <div className="history-search">
+            <WorkspaceIcon name="SettingsSearch" />
+            <input
+              disabled
+              aria-label="Search history"
+              placeholder="Search commits"
+            />
+          </div>,
+          searchSlot,
+        )}
+      {slow && <HistorySkeleton name={name} columns={columns} />}
     </section>
   );
 }

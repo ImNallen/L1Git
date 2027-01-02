@@ -14,7 +14,6 @@ import {
   ChevronRight,
   FolderGit2,
   GitCommitHorizontal,
-  LoaderCircle,
 } from "lucide-react";
 import { initials } from "../domain/author";
 import { sameComparison } from "../domain/comparison";
@@ -22,6 +21,7 @@ import type { Comparison } from "../domain/comparison";
 import type {
   ChangedFile,
   Commit,
+  CommitDetail,
   RepositoryRoot,
   RepositorySnapshot,
   Worktree,
@@ -34,6 +34,12 @@ import type { UserSelection } from "../shell/navigation";
 import type { CommitPlacement } from "../shell/useHistoryPane";
 import { ChangedFileTree, changeStatuses } from "./ChangedFileTree";
 import { inProgress, operationWords } from "../domain/inProgress";
+import {
+  ChangedFilesSkeleton,
+  CommitSkeleton,
+  MessageSkeleton,
+  ReadingStatus,
+} from "./Skeleton";
 import { RefBadge } from "./RefBadges";
 import { shortOid } from "../domain/shortOid";
 import { MetaRow } from "./InspectorParts";
@@ -118,6 +124,35 @@ function CommitMessage({ body }: { body: string }) {
   );
 }
 
+/** `null` is what only the read can tell. */
+type ShownDetail = {
+  base: CommitDetail["base"];
+  target:
+    | { kind: "worktree"; root: RepositoryRoot }
+    | { kind: "commit"; commit: Commit; message: string | null };
+  files: ChangedFile[] | null;
+};
+
+/** What the history already tells about a comparison that is slow to read. */
+function knownDetail(
+  comparison: Comparison,
+  commits: readonly Commit[],
+): ShownDetail | null {
+  const end = (selection: Selection): ShownDetail["target"] | null => {
+    if (selection.kind === "worktree") return selection;
+    const commit = commits.find(({ oid }) => oid === selection.oid);
+    return commit ? { kind: "commit", commit, message: null } : null;
+  };
+  const target = end(comparison.target);
+  if (target === null) return null;
+  if (comparison.base.kind === "firstParent")
+    return { base: comparison.base, target, files: null };
+  const base = end(comparison.base);
+  return base?.kind === "commit"
+    ? { base: { kind: "commit", commit: base.commit }, target, files: null }
+    : null;
+}
+
 export function CommitInspector({
   state,
   root,
@@ -144,10 +179,14 @@ export function CommitInspector({
   useEffect(() => {
     forgetCopy();
   }, [selection, forgetCopy]);
+  const shown: ShownDetail | null =
+    state.kind === "ready"
+      ? state.detail
+      : state.kind === "slow"
+        ? knownDetail(state.comparison, snapshot.commits)
+        : null;
   const inspectedCommit =
-    state.kind === "ready" && state.detail.target.kind === "commit"
-      ? state.detail.target.commit
-      : null;
+    shown?.target.kind === "commit" ? shown.target.commit : null;
   const inspected = useMemo(
     () => (inspectedCommit === null ? [] : [inspectedCommit]),
     [inspectedCommit],
@@ -165,7 +204,7 @@ export function CommitInspector({
     key.root === root &&
     comparison !== null &&
     sameComparison(key.comparison, comparison);
-  const detail = state.kind === "ready" && current(state) ? state.detail : null;
+  const detail = state.kind !== "empty" && current(state) ? shown : null;
   const error = state.kind === "error" && current(state) ? state.error : null;
 
   if (selection?.kind === "worktree" && compare === null) {
@@ -208,21 +247,15 @@ export function CommitInspector({
         Retry details
       </button>
     </div>
+  ) : selection ? (
+    state.kind === "slow" && <CommitSkeleton />
   ) : (
     <div className="inspector-empty">
-      {selection ? (
-        <>
-          <LoaderCircle size={23} className="spin" />
-          <p>{compare ? "Reading comparison…" : "Reading commit…"}</p>
-        </>
-      ) : (
-        <>
-          <GitCommitHorizontal size={30} />
-          <p>Select a commit to inspect it.</p>
-        </>
-      )}
+      <GitCommitHorizontal size={30} />
+      <p>Select a commit to inspect it.</p>
     </div>
   );
+  const unread = detail?.files === null;
 
   if (compare !== null)
     return (
@@ -253,7 +286,8 @@ export function CommitInspector({
         <MotionBoundary {...repositoryMotion} />
         <MotionBoundary {...motion} />
         {detail ? (
-          <div className="inspector-content">
+          <div className={`inspector-content${unread ? " skeleton" : ""}`}>
+            {unread && <ReadingStatus what="comparison" />}
             <h2>
               {detail.target.kind === "worktree"
                 ? "Compared with the working copy"
@@ -323,7 +357,10 @@ export function CommitInspector({
       <MotionBoundary {...repositoryMotion} />
       <MotionBoundary {...motion} />
       {detail && target ? (
-        <div className="inspector-content commit-details">
+        <div
+          className={`inspector-content commit-details${unread ? " skeleton" : ""}`}
+        >
+          {unread && <ReadingStatus what="commit" />}
           <div className="commit-information">
             <button
               className={`sha-chip ${copy}`}
@@ -345,10 +382,14 @@ export function CommitInspector({
             )}
             <div className="commit-message-section">
               <h2>{target.commit.subject || "(no subject)"}</h2>
-              <CommitMessage
-                key={`message:${target.commit.oid}`}
-                body={target.message.split("\n").slice(1).join("\n").trim()}
-              />
+              {target.message === null ? (
+                <MessageSkeleton />
+              ) : (
+                <CommitMessage
+                  key={`message:${target.commit.oid}`}
+                  body={target.message.split("\n").slice(1).join("\n").trim()}
+                />
+              )}
             </div>
             <div className="inspector-refs">
               {refs.map((label, index) => (
@@ -479,7 +520,7 @@ function ChangedFiles({
   selectedFile,
   onSelectFile,
 }: {
-  files: ChangedFile[];
+  files: ChangedFile[] | null;
   lineStats?: { added: number; deleted: number } | null;
   treeKey: string;
   title: string;
@@ -501,7 +542,7 @@ function ChangedFiles({
         <span className="changed-files-title">
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           Changed files
-          <span className="count">{files.length}</span>
+          {files && <span className="count">{files.length}</span>}
         </span>
         <span className="change-summary">
           {lineStats ? (
@@ -515,6 +556,7 @@ function ChangedFiles({
             </>
           ) : (
             lineStats === undefined &&
+            files &&
             changeKinds.flatMap(({ gitStatus, symbol, label }) => {
               const count = files.filter(
                 (file) => changeStatuses[file.status].gitStatus === gitStatus,
@@ -538,7 +580,9 @@ function ChangedFiles({
       </button>
       <Collapse open={open} className="changed-files-collapse">
         <div id="changed-files" className="changed-files">
-          {files.length > 0 ? (
+          {files === null ? (
+            <ChangedFilesSkeleton />
+          ) : files.length > 0 ? (
             <ChangedFileTree
               key={`${treeKey}\0${files.map((file) => `${file.status}:${file.path}`).join("\0")}`}
               files={files.map((file) => ({

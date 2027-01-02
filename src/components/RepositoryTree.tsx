@@ -50,6 +50,7 @@ import type { RefsState } from "../useRepositoryRefs";
 import type { SidebarNavigation } from "../shell/useNavigation";
 import type { SidebarRefActions } from "../shell/useRefWrites";
 import { ContextMenu, opensMenu } from "./ContextMenu";
+import { WhenSlow } from "./Skeleton";
 import { RepositoryBranches } from "./RepositoryBranches";
 import { SyncCounts } from "./SyncCounts";
 import { useRovingRows } from "./useRovingRows";
@@ -415,9 +416,11 @@ export function RepositoryTree({
     const state = refs.get(entry.root);
     if (state === undefined || state.kind === "loading")
       return (
-        <p className="tree-hint" role="status">
-          Loading branches…
-        </p>
+        <WhenSlow>
+          <p className="tree-hint" role="status">
+            Loading branches…
+          </p>
+        </WhenSlow>
       );
     if (state.kind === "error")
       return <p className="tree-hint">{state.problem.message}</p>;

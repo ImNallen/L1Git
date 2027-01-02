@@ -10,7 +10,7 @@ use crate::{
     WantedCommits, WholeFileConflict, WorktreePatch, WorktreeReview, WorktreeSource,
     WorktreeStatus,
     directories::{DirectoryListing, expand_home, home_dir, list_directories},
-    file_history::{blame_within, file_history_within},
+    file_history::blame_within,
     git::LocalRead,
     range::{range_files_within, range_patch_within, range_patches_within, since_review_within},
     repository::{
@@ -62,6 +62,11 @@ pub enum Request {
         /// How many of the newest commits to load.
         history: usize,
     },
+    /// Answers once the commit-graph write that opening `path` started ends.
+    WaitForCommitGraph {
+        /// A snapshot's `root`.
+        path: String,
+    },
     SearchHistory {
         path: String,
         query: String,
@@ -109,6 +114,11 @@ pub enum Request {
         path: String,
         oid: String,
         file: String,
+        /// A unique ID, for CancelFileHistory.
+        read: String,
+    },
+    CancelFileHistory {
+        read: String,
     },
     Blame {
         path: String,
@@ -257,6 +267,7 @@ pub enum Response {
     RebaseReview(RebaseReview),
     RebaseAbort(MergeState),
     Snapshot(RepositorySnapshot),
+    WaitForCommitGraph,
     SearchHistory(HistoryMatches),
     Refs(RepositoryRefs),
     CommitDetail(CommitDetail),
@@ -266,6 +277,7 @@ pub enum Response {
     RangePatches(Vec<RangePatch>),
     SinceReview(SinceReview),
     FileHistory(Vec<FileRevision>),
+    CancelFileHistory,
     Blame(Blame),
     Overview(RepositoryOverview),
     FetchCommits(CommitsFetch),
@@ -325,6 +337,10 @@ pub fn run(coordinator: &Coordinator, request: Request) -> Result<Response, Repo
         }
         Request::Snapshot { path, history } => {
             Response::Snapshot(coordinator.snapshot(&path, history)?)
+        }
+        Request::WaitForCommitGraph { path } => {
+            coordinator.wait_for_commit_graph(&path);
+            Response::WaitForCommitGraph
         }
         Request::SearchHistory { path, query } => Response::SearchHistory(search_history_within(
             &path,
@@ -393,12 +409,16 @@ pub fn run(coordinator: &Coordinator, request: Request) -> Result<Response, Repo
             &head,
             deadline(LocalRead::SinceReview),
         )?),
-        Request::FileHistory { path, oid, file } => Response::FileHistory(file_history_within(
-            &path,
-            &oid,
-            &file,
-            deadline(LocalRead::FileHistory),
-        )?),
+        Request::FileHistory {
+            path,
+            oid,
+            file,
+            read,
+        } => Response::FileHistory(coordinator.file_history(&path, &oid, &file, &read)?),
+        Request::CancelFileHistory { read } => {
+            coordinator.cancel_file_history(&read);
+            Response::CancelFileHistory
+        }
         Request::Blame { path, oid, file } => Response::Blame(blame_within(
             &path,
             &oid,

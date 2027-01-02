@@ -118,7 +118,7 @@ function notAllowedBy(
   mergeRead: Read<MergeState>,
   operation: Operation,
 ): string | null {
-  if (mergeRead.kind === "loading")
+  if (mergeRead.kind === "loading" || mergeRead.kind === "slow")
     return "Checking for an operation in progress…";
   if (mergeRead.kind === "error") return mergeRead.error.message;
   const state = mergeRead.value;

@@ -24,6 +24,7 @@ Open the fixture repository. Select a commit in the history. In the inspector's 
 12. Open `assets/icon.png` in the inspector commit and open **More → Show blame**. Confirm the notice `Binary file. L1 Git does not blame binary files.`
 13. Switch between **Unified**, **Split**, **More → Show file history**, and **More → Show blame**. Confirm each view replaces the last one. Press Escape from Blame and confirm the history returns with the commit still selected.
 14. Select a worktree row and open a file. Open **More** and confirm **Show file history** and **Show blame** have `aria-disabled="true"`. Confirm a bar above each hunk and the line bar above the diff, which [changes](changes.md) steps 29 to 37 drive. Commit and comparison diffs show neither.
+15. Put a `git` script first on PATH that runs `sleep 20` when one of its arguments is `--follow`, then `exec`s the real Git with the same arguments, and restart the bridge. Open `history.ts` and click **History**. Confirm the pane stays empty for about a third of a second, then shows skeleton rows above skeleton code lines, with no visible text. Press Escape. Confirm the graph returns and `pgrep -f 'sleep 20'` finds nothing within a second. Restart the bridge without the script and confirm the list appears with no skeleton.
 
 ## Gotchas
 

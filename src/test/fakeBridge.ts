@@ -635,6 +635,12 @@ const hostArrivals: Record<
     ),
 };
 
+const DATALESS = new Set([
+  "cancelClone",
+  "cancelFileHistory",
+  "waitForCommitGraph",
+]);
+
 type Deferred = { promise: Promise<void>; resolve: () => void };
 function deferred(): Deferred {
   let resolve = () => {};
@@ -716,7 +722,7 @@ export function createBridge(world: World = createWorld()) {
 
   function answer(request: BridgeRequest): unknown {
     const handler = overrides.get(request.op) ?? handlers[request.op];
-    if (request.op === "cancelClone") return { ok: true, op: request.op };
+    if (DATALESS.has(request.op)) return { ok: true, op: request.op };
     if (handler === undefined) {
       unexpected.push(line(request));
       throw new Error(`The fake bridge has no answer for ${request.op}.`);
@@ -814,7 +820,7 @@ export function createBridge(world: World = createWorld()) {
           : answerHost(request),
       );
     }
-    log.push(request);
+    if (request.op !== "waitForCommitGraph") log.push(request);
     await held(request.op, request.path);
     return reply(() => answer(request));
   }

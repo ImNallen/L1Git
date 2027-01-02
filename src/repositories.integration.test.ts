@@ -501,7 +501,13 @@ describe("real Rust transport contract", () => {
     if (!inspector || !added) throw new Error("Fixture commits are missing");
     const read = async (op: "fileHistory" | "blame", file: string) =>
       (
-        await post({ op, path: fixture.repository, oid: inspector.oid, file })
+        await post({
+          op,
+          path: fixture.repository,
+          oid: inspector.oid,
+          file,
+          ...(op === "fileHistory" ? { read: "history of a file" } : {}),
+        })
       ).json();
     expect(
       answer("fileHistory", fileHistorySchema)

@@ -554,6 +554,15 @@ pub(crate) fn read(
     succeeded(run(path, args, deadline)?)
 }
 
+pub(crate) fn read_until(
+    path: &Path,
+    args: &[&str],
+    deadline: Deadline,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, RepositoryError> {
+    succeeded(run_until(path, args, None, deadline, stop)?)
+}
+
 pub(crate) fn read_with_input(
     path: &Path,
     args: &[&str],

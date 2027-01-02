@@ -305,7 +305,7 @@ function MergeReviewDialog({
         Push remain separate actions.
       </p>
       {review.kind === "ready" && <MergePair review={review.value} />}
-      {review.kind === "loading" && <p>Reading source and destination…</p>}
+      {review.kind === "slow" && <p>Reading source and destination…</p>}
       {review.kind === "error" && <p role="alert">{review.error.message}</p>}
       {problem && <p role="alert">{problem}</p>}
       {amending && (
